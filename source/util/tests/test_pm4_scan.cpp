@@ -7,6 +7,7 @@
 
 #include <onion/pm4_scan.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -210,6 +211,96 @@ int test_pm4_partial_read_overlong_size() {
   return 0;
 }
 
+int test_pm4_find_ibs_in_ring() {
+  /* A ring snapshot: zero fill, kernel-ish noise, then two IB packets as
+   * libSceAgcDriver builds them {0xC0023F00, lo, hi16, size} (one chained). */
+  std::vector<uint32_t> ring(256, 0u);
+  ring[3] = 0xC0023F00u; /* truncated look-alike: target in page 0 */
+  ring[4] = 0x00000010u;
+  ring[5] = 0u;
+  ring[6] = 8u;
+  std::vector<uint32_t> pk;
+  emit_ib(pk, 0x0000000203A40000ull, 0x1234u);
+  std::copy(pk.begin(), pk.end(), ring.begin() + 40);
+  pk.clear();
+  emit_ib(pk, 0x0000000210000100ull, 0x80u);
+  pk[3] |= pm4::kIbChainBit;
+  std::copy(pk.begin(), pk.end(), ring.begin() + 200);
+
+  std::vector<pm4::IbRef> ibs;
+  pm4::find_ibs(ring.data(), static_cast<uint32_t>(ring.size()), ibs, 16);
+  TEST_ASSERT_EQ_INT(2, static_cast<int>(ibs.size()));
+  TEST_ASSERT_EQ_INT(40, static_cast<int>(ibs[0].pos));
+  TEST_ASSERT_TRUE(ibs[0].va == 0x0000000203A40000ull);
+  TEST_ASSERT_EQ_INT(0x1234, static_cast<int>(ibs[0].size));
+  TEST_ASSERT_TRUE(!ibs[0].chain);
+  TEST_ASSERT_EQ_INT(200, static_cast<int>(ibs[1].pos));
+  TEST_ASSERT_TRUE(ibs[1].chain);
+  TEST_ASSERT_EQ_INT(0x80, static_cast<int>(ibs[1].size));
+  return 0;
+}
+
+int test_pm4_chain_does_not_nest() {
+  /* root -> CHAIN -> part2 -> CHAIN -> part3 (draw). With max_ib_depth 0 a
+   * nested IB would be skipped, but chained parts are one logical buffer. */
+  std::map<uint64_t, std::vector<uint32_t>> bufs;
+  std::vector<uint32_t> &p3 = bufs[0x30000];
+  set_ctx(p3, pm4::kRegScreenScissorTl, {0u});
+  emit_draw(p3);
+  std::vector<uint32_t> &p2 = bufs[0x20000];
+  set_ctx(p2, pm4::kRegScreenScissorBr, {(1260u << 16) | 2240u});
+  emit_ib(p2, 0x30000, static_cast<uint32_t>(p3.size()));
+  p2.back() |= pm4::kIbChainBit;
+  std::vector<uint32_t> &root = bufs[0x1000];
+  set_ctx(root, pm4::kRegScreenScissorTl, {0u});
+  emit_ib(root, 0x20000, static_cast<uint32_t>(p2.size()));
+  root.back() |= pm4::kIbChainBit;
+
+  pm4::ScanConfig cfg;
+  cfg.max_ib_depth = 0;
+  pm4::ScanResult res;
+  pm4::scan(0x1000, static_cast<uint32_t>(root.size()), cfg, res,
+            MapReader{&bufs});
+
+  TEST_ASSERT_TRUE(res.valid_pm4);
+  TEST_ASSERT_EQ_INT(2, static_cast<int>(res.ib_chains));
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(res.ib_follows));
+  TEST_ASSERT_EQ_INT(1, static_cast<int>(res.draws));
+  /* scissor set in part 2 is still in effect at the draw in part 3 */
+  TEST_ASSERT_TRUE(has_vote(res, 2240, 1260, /*src=*/1));
+  TEST_ASSERT_EQ_INT(1, static_cast<int>(res.op_hist[0x2D]));
+  return 0;
+}
+
+int test_pm4_multi_root_accumulates() {
+  /* A garbage root followed by a real DCB in the same result: the bad one must
+   * not clear valid_pm4, and votes add up across roots. */
+  std::map<uint64_t, std::vector<uint32_t>> bufs;
+  std::vector<uint32_t> &bad = bufs[0x1000];
+  for (int i = 0; i < 16; ++i)
+    bad.push_back(0x12345678u);
+  std::vector<uint32_t> &good = bufs[0x8000];
+  set_ctx(good, pm4::kRegScreenScissorBr, {(1080u << 16) | 1920u});
+  emit_draw(good);
+  emit_draw(good);
+
+  pm4::ScanConfig cfg;
+  pm4::ScanResult res;
+  pm4::scan(0x1000, static_cast<uint32_t>(bad.size()), cfg, res,
+            MapReader{&bufs});
+  pm4::scan(0x8000, static_cast<uint32_t>(good.size()), cfg, res,
+            MapReader{&bufs});
+  pm4::scan(0x8000, static_cast<uint32_t>(good.size()), cfg, res,
+            MapReader{&bufs});
+
+  TEST_ASSERT_TRUE(res.valid_pm4);
+  TEST_ASSERT_EQ_INT(2, static_cast<int>(res.roots_ok));
+  TEST_ASSERT_EQ_INT(4, static_cast<int>(res.draws));
+  TEST_ASSERT_TRUE(!res.votes.empty());
+  TEST_ASSERT_EQ_INT(4, static_cast<int>(res.votes.front().count));
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_pm4_scan_suite(void) {
@@ -227,5 +318,10 @@ extern "C" int test_pm4_scan_suite(void) {
                              test_pm4_missing_buffer_is_safe);
   failures += onion_test_run("pm4_scan.partial_read",
                              test_pm4_partial_read_overlong_size);
+  failures += onion_test_run("pm4_scan.find_ibs", test_pm4_find_ibs_in_ring);
+  failures +=
+      onion_test_run("pm4_scan.chain_no_nest", test_pm4_chain_does_not_nest);
+  failures += onion_test_run("pm4_scan.multi_root",
+                             test_pm4_multi_root_accumulates);
   return failures;
 }

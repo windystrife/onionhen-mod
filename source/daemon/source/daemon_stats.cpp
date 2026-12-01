@@ -701,6 +701,11 @@ void *sys_stats_thread(void *args) noexcept {
   VideoOutCache vo;
   bool was_active = false;
   uint64_t last_rx = 0, last_tx = 0, last_net_ns = 0;
+  /* Calibration log of the process fields (THREADS / RSS / PROC): a few lines
+   * per title, a minute apart, so their values can be checked from the log. */
+  pid_t proc_log_pid = -1;
+  int proc_log_count = 0;
+  uint64_t proc_log_next_ns = 0;
 
   while (!g_stack_shutting_down.load(std::memory_order_acquire)) {
     const onion::Settings cfg = g_settings.snapshot();
@@ -794,6 +799,26 @@ void *sys_stats_thread(void *args) noexcept {
 
     if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))
       bits |= ONION_SYS_PROC_COUNT;
+
+    if ((bits & (ONION_SYS_GAME_PROC | ONION_SYS_PROC_COUNT)) != 0) {
+      const uint64_t now_ns = monotonic_ns();
+      if (title.pid != proc_log_pid) {
+        proc_log_pid = title.pid;
+        proc_log_count = 0;
+        proc_log_next_ns = now_ns + 10ull * 1000000000ull;
+      }
+      if (proc_log_count < 6 && now_ns >= proc_log_next_ns) {
+        ++proc_log_count;
+        proc_log_next_ns = now_ns + 60ull * 1000000000ull;
+        LOG_INFO("overlay-stats: proc fields pid=%d threads=%s%u rss=%s%lluMB "
+                 "procs=%s%u",
+                 static_cast<int>(title.pid),
+                 (bits & ONION_SYS_GAME_PROC) ? "" : "n/a:", rec.game_threads,
+                 (bits & ONION_SYS_GAME_PROC) ? "" : "n/a:",
+                 static_cast<unsigned long long>(rec.game_rss_bytes >> 20),
+                 (bits & ONION_SYS_PROC_COUNT) ? "" : "n/a:", rec.proc_count);
+      }
+    }
 
     if (of::has(mask, of::kPwr) && read_soc_power_w(&rec.pwr_w))
       bits |= ONION_SYS_PWR;

@@ -96,13 +96,67 @@ struct ScanConfig {
 };
 
 struct ScanResult {
-  bool valid_pm4 = false; /* the root buffer parsed as PM4 at all */
+  bool valid_pm4 = false; /* at least one root buffer parsed as PM4 */
+  uint32_t roots_ok = 0;  /* root buffers that parsed as PM4 */
   uint32_t dwords_walked = 0;
   uint32_t draws = 0;
   uint32_t reg_writes = 0;
   uint32_t ib_follows = 0;
+  uint32_t ib_chains = 0;    /* INDIRECT_BUFFER with the CHAIN bit */
+  uint32_t op_hist[256] = {}; /* type-3 opcode counts (calibration log) */
   std::vector<VoteEntry> votes; /* most voted first after finish() */
 };
+
+/* INDIRECT_BUFFER control dword: IB_SIZE[19:0] in dwords, CHAIN at bit 20
+ * (the buffer continues there instead of returning, so a chain does not nest). */
+inline constexpr uint32_t kIbSizeMask = 0xFFFFFu;
+inline constexpr uint32_t kIbChainBit = 1u << 20;
+
+/* One INDIRECT_BUFFER packet found in a ring: dword position and target. */
+struct IbRef {
+  uint32_t pos = 0;
+  uint64_t va = 0;
+  uint32_t size = 0; /* dwords */
+  bool chain = false;
+};
+
+/* Decodes an INDIRECT_BUFFER packet at p (header + 3 body dwords). Accepts
+ * opcode 0x3F / 0x33 with count 2, a dword-aligned 48-bit target above the
+ * first page and a non-zero size. */
+inline bool parse_ib(const uint32_t *p, uint32_t avail, IbRef *out) {
+  if (avail < 4)
+    return false;
+  const uint32_t hdr = p[0];
+  if (packet_type(hdr) != kType3 || type3_count(hdr) != 2)
+    return false;
+  const uint32_t op = type3_opcode(hdr);
+  if (op != kOpIndirectBuffer && op != kOpIndirectBufferConst)
+    return false;
+  if ((p[1] & 3u) != 0 || (p[2] & 0xFFFF0000u) != 0)
+    return false;
+  const uint64_t va = (static_cast<uint64_t>(p[2]) << 32) | p[1];
+  const uint32_t size = p[3] & kIbSizeMask;
+  if (va < 0x1000u || size == 0)
+    return false;
+  out->va = va;
+  out->size = size;
+  out->chain = (p[3] & kIbChainBit) != 0;
+  return true;
+}
+
+/* Every INDIRECT_BUFFER packet in a ring snapshot, in position order
+ * (at most max entries). */
+inline void find_ibs(const uint32_t *buf, uint32_t n, std::vector<IbRef> &out,
+                     size_t max) {
+  for (uint32_t i = 0; i + 4 <= n && out.size() < max; ++i) {
+    IbRef r;
+    if (parse_ib(buf + i, n - i, &r)) {
+      r.pos = i;
+      out.push_back(r);
+      i += 3;
+    }
+  }
+}
 
 /* ---- scanner ------------------------------------------------------------ */
 
@@ -199,90 +253,110 @@ private:
   }
 
   void walk(uint64_t va, uint32_t size_dwords, uint32_t depth, bool root) {
-    if (va == 0 || size_dwords == 0 || depth > cfg_.max_ib_depth)
-      return;
-    if (out_.dwords_walked >= cfg_.max_dwords)
+    if (depth > cfg_.max_ib_depth)
       return;
 
-    uint32_t budget = cfg_.max_dwords - out_.dwords_walked;
-    if (size_dwords > budget)
-      size_dwords = budget;
-
-    std::vector<uint32_t> buf;
-    buf.resize(size_dwords);
-    size_dwords = read_prefix(va, buf.data(), size_dwords);
-    if (size_dwords == 0)
-      return;
-
-    if (root) {
-      out_.valid_pm4 = looks_like_pm4(buf.data(), size_dwords);
-      if (!out_.valid_pm4)
-        return;
-    }
-
+    /* Register state carries across CHAIN links (same logical buffer). */
     bool have_vp_x = false, have_vp_y = false;
     uint32_t vp_x_bits = 0, vp_y_bits = 0;
     bool have_scissor = false;
     uint16_t sc_w = 0, sc_h = 0;
 
-    uint32_t i = 0;
-    while (i < size_dwords) {
+    std::vector<uint32_t> buf;
+    while (va != 0 && size_dwords != 0) {
       if (out_.dwords_walked >= cfg_.max_dwords)
         return;
-      const uint32_t hdr = buf[i];
-      const uint32_t t = packet_type(hdr);
-      if (t != kType3) {
-        ++i; /* type-2 filler, or an unexpected dword: resync by 1 */
-        ++out_.dwords_walked;
-        continue;
-      }
-      const uint32_t op = type3_opcode(hdr);
-      const uint32_t nbody = type3_count(hdr) + 1;
-      const uint32_t body = i + 1;
-      if (body + nbody > size_dwords)
-        break; /* truncated tail */
-      out_.dwords_walked += nbody + 1; /* whole packet counts toward the cap */
+      uint32_t budget = cfg_.max_dwords - out_.dwords_walked;
+      if (size_dwords > budget)
+        size_dwords = budget;
 
-      if (op == kOpSetContextReg && nbody >= 2) {
-        const uint32_t base = buf[body] & 0xFFFFu;
-        for (uint32_t k = 1; k < nbody; ++k) {
-          const uint32_t reg = base + (k - 1);
-          const uint32_t val = buf[body + k];
-          if (reg == kRegVportXScale) {
-            vp_x_bits = val;
-            have_vp_x = true;
-          } else if (reg == kRegVportYScale) {
-            vp_y_bits = val;
-            have_vp_y = true;
-          } else if (reg == kRegScreenScissorBr) {
-            const int32_t brx = static_cast<int32_t>(val & 0xFFFFu);
-            const int32_t bry = static_cast<int32_t>((val >> 16) & 0xFFFFu);
-            sc_w = detail::clamp_u16(brx);
-            sc_h = detail::clamp_u16(bry);
-            have_scissor = (sc_w > 0 && sc_h > 0);
+      buf.resize(size_dwords);
+      size_dwords = read_prefix(va, buf.data(), size_dwords);
+      if (size_dwords == 0)
+        return;
+
+      if (root) {
+        root = false;
+        if (!looks_like_pm4(buf.data(), size_dwords))
+          return;
+        out_.valid_pm4 = true;
+        ++out_.roots_ok;
+      }
+
+      uint64_t chain_va = 0;
+      uint32_t chain_size = 0;
+      uint32_t i = 0;
+      while (i < size_dwords) {
+        if (out_.dwords_walked >= cfg_.max_dwords)
+          return;
+        const uint32_t hdr = buf[i];
+        const uint32_t t = packet_type(hdr);
+        if (t != kType3) {
+          ++i; /* type-2 filler, or an unexpected dword: resync by 1 */
+          ++out_.dwords_walked;
+          continue;
+        }
+        const uint32_t op = type3_opcode(hdr);
+        const uint32_t nbody = type3_count(hdr) + 1;
+        const uint32_t body = i + 1;
+        if (body + nbody > size_dwords)
+          break; /* truncated tail */
+        out_.dwords_walked += nbody + 1; /* whole packet counts toward the cap */
+        ++out_.op_hist[op];
+
+        if (op == kOpSetContextReg && nbody >= 2) {
+          const uint32_t base = buf[body] & 0xFFFFu;
+          for (uint32_t k = 1; k < nbody; ++k) {
+            const uint32_t reg = base + (k - 1);
+            const uint32_t val = buf[body + k];
+            if (reg == kRegVportXScale) {
+              vp_x_bits = val;
+              have_vp_x = true;
+            } else if (reg == kRegVportYScale) {
+              vp_y_bits = val;
+              have_vp_y = true;
+            } else if (reg == kRegScreenScissorBr) {
+              const int32_t brx = static_cast<int32_t>(val & 0xFFFFu);
+              const int32_t bry = static_cast<int32_t>((val >> 16) & 0xFFFFu);
+              sc_w = detail::clamp_u16(brx);
+              sc_h = detail::clamp_u16(bry);
+              have_scissor = (sc_w > 0 && sc_h > 0);
+            }
+          }
+          ++out_.reg_writes;
+        } else if ((op == kOpIndirectBuffer || op == kOpIndirectBufferConst) &&
+                   nbody >= 3) {
+          const uint64_t ib_lo = buf[body];
+          const uint64_t ib_hi = buf[body + 1] & 0xFFFFu;
+          const uint64_t ib_va = (ib_hi << 32) | ib_lo;
+          const uint32_t ctrl = buf[body + 2];
+          const uint32_t ib_size = ctrl & kIbSizeMask; /* dwords */
+          if ((ctrl & kIbChainBit) != 0) {
+            /* CHAIN ends this buffer: continue there at the same depth. */
+            ++out_.ib_chains;
+            chain_va = ib_va;
+            chain_size = ib_size;
+            break;
+          }
+          ++out_.ib_follows;
+          walk(ib_va, ib_size, depth + 1, /*root=*/false);
+        } else if (is_draw_opcode(op)) {
+          ++out_.draws;
+          if (have_scissor)
+            record_vote(sc_w, sc_h, /*src=*/1);
+          if (have_vp_x && have_vp_y) {
+            const uint16_t w = detail::scale_to_extent(vp_x_bits);
+            const uint16_t h = detail::scale_to_extent(vp_y_bits);
+            record_vote(w, h, /*src=*/2);
           }
         }
-        ++out_.reg_writes;
-      } else if ((op == kOpIndirectBuffer || op == kOpIndirectBufferConst) &&
-                 nbody >= 3) {
-        const uint64_t ib_lo = buf[body];
-        const uint64_t ib_hi = buf[body + 1] & 0xFFFFu;
-        const uint64_t ib_va = (ib_hi << 32) | ib_lo;
-        const uint32_t ib_size = buf[body + 2] & 0xFFFFFu; /* dwords */
-        ++out_.ib_follows;
-        walk(ib_va, ib_size, depth + 1, /*root=*/false);
-      } else if (is_draw_opcode(op)) {
-        ++out_.draws;
-        if (have_scissor)
-          record_vote(sc_w, sc_h, /*src=*/1);
-        if (have_vp_x && have_vp_y) {
-          const uint16_t w = detail::scale_to_extent(vp_x_bits);
-          const uint16_t h = detail::scale_to_extent(vp_y_bits);
-          record_vote(w, h, /*src=*/2);
-        }
-      }
 
-      i = body + nbody;
+        i = body + nbody;
+      }
+      if (chain_va == va)
+        return; /* self-chain: nothing new to read */
+      va = chain_va;
+      size_dwords = chain_size;
     }
   }
 

@@ -2,21 +2,29 @@
  *
  * Internal 3D render-resolution probe (RENDER overlay field).
  *
- * The daemon reads, read-only, the DCB command buffers the running title
- * submits — the same dwords the GPU command processor consumes — and recovers
- * the 3D render extent before any upscale from the viewport-scale and
- * screen-scissor registers in effect at each draw (the figure Digital Foundry
- * counts by eye). It issues no ioctl and never writes the game process; it only
- * follows the DCB ring the FPS DCB path already reads (PHU Games Tools by
- * ArkSama, https://github.com/ArkSama) and walks the PM4 stream with pm4_scan.
+ * The daemon reads, read-only, the command buffers the running title submits —
+ * the same dwords the GPU command processor consumes — and recovers the 3D
+ * render extent before any upscale from the viewport-scale and screen-scissor
+ * registers in effect at each draw (the figure Digital Foundry counts by eye).
+ * It issues no ioctl and never writes the game process.
  *
- * The console-specific numbers (ring layout, register offsets) come from
- * libSceAgcDriver / libSceAgc, but which slot field carries the DCB address is
- * only known once seen on hardware. So the probe tries several readings of each
- * slot (raw address, address with the top 16 bits cleared, one level of
- * indirection) and, while nothing parses as PM4, logs raw slot words and what
- * each candidate points at ("render-probe:" lines) so the next build can be
- * calibrated from the log alone.
+ * Where the submitted buffers are found (libSceAgcDriver, FW 10.40):
+ *  - The driver maps a 2 MiB direct-memory block at the fixed VA 0xFE0000000
+ *    (its global +0x10) and carves two command rings out of it: ring 0 at
+ *    +0x8000 and ring 1 at +0x21000, 0x19000 bytes each (layout table at
+ *    .rodata 0x101c0; ring structs {ptr, size, ...} at .bss 0x22a70 / 0x22a98).
+ *  - Each submit (sceAgcDriverSubmitDcb → SubmitCommandBuffer) turns the DCB
+ *    descriptor {va, size_dw} into an INDIRECT_BUFFER packet
+ *    {0xC0023F00, va_lo, va_hi16, size20} for the kernel, which places it in
+ *    those rings for the command processor.
+ * So the probe snapshots both rings each second, takes the INDIRECT_BUFFER
+ * packets written since the previous snapshot (newest work), and walks the DCBs
+ * they point at with pm4_scan. The fixed-VA ring 0xFE03B72EC that the FPS path
+ * reads only holds per-submit counters, not DCB addresses (12-02 log).
+ *
+ * Until it picks a mode, the probe logs ring statistics, the driver's own ring
+ * structs, a survey of the fixed-VA block and the PM4 opcode histogram
+ * ("render-probe:" lines), so the next build can be calibrated from the log.
  */
 #include "daemon_render_res.hpp"
 
@@ -24,88 +32,78 @@
 #include <onion/pm4_scan.hpp>
 #include <onion/proc_dmap.h>
 
+#include <ps5/kernel.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <vector>
 
 namespace onion::daemon::render_res {
 namespace {
 
-/* DCB ring: fixed VA and 32-byte slot layout, identical to the FPS DCB path
- * (PHU videoout_dcb_ring). ring_size @+0, write_idx @+4, slot[0] @+0xC. */
-constexpr uint64_t kRingVa = 0xFE03B72ECULL;
-constexpr uint32_t kRingOffSize = 0;
-constexpr uint32_t kRingOffIdx = 4;
-constexpr uint32_t kRingOffWord8 = 8;
-constexpr uint32_t kRingOffEntries = 0xC;
-constexpr uint32_t kSlotBytes = 32;
-constexpr uint32_t kMaxRing = 0x1000;
+/* ---- libSceAgcDriver layout (FW 10.40 sprx) ------------------------------ */
+constexpr uint64_t kAgcBlockVa = 0xFE0000000ULL;
+constexpr uint32_t kAgcRingBytes = 0x19000u;
+constexpr uint64_t kAgcRingVa[2] = {kAgcBlockVa + 0x8000u,
+                                    kAgcBlockVa + 0x21000u};
+/* .bss offsets from the module base: global block and the two ring structs. */
+constexpr uint64_t kDrvGlobalOff = 0x22908u;
+constexpr uint64_t kDrvRingStructOff[2] = {0x22a70u, 0x22a98u};
+constexpr uint32_t kMaxRingBytes = 0x80000u;
 
-/* Byte offsets inside a slot that may carry the DCB GPU address. */
-constexpr uint32_t kPtrCandidates[] = {0, 8, 0x10, 0x18};
-constexpr int kNumCandidates =
-    static_cast<int>(sizeof(kPtrCandidates) / sizeof(kPtrCandidates[0]));
-/* Slot dword that may carry the DCB size in dwords (best effort). */
-constexpr uint32_t kSlotSizeDwordIdx = 0x14 / 4;
+/* Survey window for the calibration log: the driver block and the next 2 MiB
+ * (the FPS ring 0xFE03B72EC lives there), in 64 KiB blocks. */
+constexpr uint64_t kSurveyVa = kAgcBlockVa;
+constexpr uint32_t kSurveyBytes = 0x400000u;
+constexpr uint32_t kSurveyBlock = 0x10000u;
 
-constexpr uint32_t kScanCapDwords = 256u * 1024u; /* ~1 MiB walked per probe */
-constexpr uint32_t kValidateDwords = 4096u;       /* cheap PM4 sanity pass */
-constexpr uint32_t kMaxDcbSizeDwords = 4u * 1024u * 1024u;
-constexpr int kSlotsToTry = 6;
+/* ---- walk budget --------------------------------------------------------- */
+constexpr uint32_t kScanCapDwords = 384u * 1024u; /* ~1.5 MiB per probe */
+constexpr uint32_t kPerRootCapDwords = 96u * 1024u;
+constexpr size_t kMaxIbsPerRing = 4096;
+constexpr size_t kMaxRoots = 24;
 constexpr uint32_t kPageSize = 0x1000u;
-constexpr uint64_t kVaMask48 = 0x0000FFFFFFFFFFFFULL;
-constexpr int kIndirectQwords = 4; /* descriptor qwords tried as DCB pointers */
 
-/* Diagnostics: raw dumps of the most recent slots, a few times per game
- * process while the probe finds nothing, plus one summary on first success. */
-constexpr int kDiagSlots = 3;
+/* ---- diagnostics --------------------------------------------------------- */
 constexpr int kDiagMaxLogs = 4;
+constexpr int kDiagIbs = 4;
+constexpr int kPickLogMax = 12;
 constexpr uint64_t kNsPerSec = 1000000000ull;
+constexpr uint64_t kDiagFirstNs = 15ull * kNsPerSec; /* let the title boot */
 constexpr uint64_t kDiagGapNs = 20ull * kNsPerSec;
-constexpr uint64_t kDiagNoSubmitNs = 30ull * kNsPerSec;
 
-enum class Via : uint8_t { Raw, Mask48, Indirect };
-
-const char *via_name(Via v) {
-  switch (v) {
-  case Via::Raw: return "raw";
-  case Via::Mask48: return "mask48";
-  case Via::Indirect: return "indirect";
-  }
-  return "?";
-}
-
-struct CandDiag {
-  uint64_t value = 0;
-  bool readable = false;
-  uint32_t head[4] = {};
-};
-
-struct SlotDiag {
-  uint32_t slot = 0;
-  bool read_ok = false;
-  uint32_t raw[8] = {};
-  CandDiag cand[kNumCandidates];
-};
-
-struct Hit {
-  uint32_t slot = 0;
-  uint32_t off = 0;
-  Via via = Via::Raw;
-  int ind_k = 0;
+struct RingSnap {
   uint64_t va = 0;
-  uint32_t size = 0;
+  uint32_t bytes = 0;
+  std::vector<uint32_t> cur;
+  std::vector<uint32_t> prev;
+  bool have_prev = false;
+  /* last probe's statistics (for the log) */
+  uint32_t pages_ok = 0;
+  uint32_t nonzero = 0;
+  uint32_t changed = 0;
+  uint32_t chg_first = 0;
+  uint32_t chg_last = 0;
+  std::vector<pm4::IbRef> ibs;
+  uint32_t fresh_ibs = 0;
 };
 
-struct DiagState {
+struct State {
   pid_t pid = -1;
-  int fail_logs = 0;
   uint64_t first_ns = 0;
-  uint64_t next_ns = 0;
-  bool ok_logged = false;
+  uint64_t next_diag_ns = 0;
+  int diag_logs = 0;
+  int pick_logs = 0;
+  uint16_t last_w = 0, last_h = 0;
+  bool drv_logged = false;
+  uint64_t drv_base = 0;
+  uint64_t drv_next_try_ns = 0;
+  RingSnap ring[2];
 };
 
-DiagState g_diag;
+State g_st;
 
 uint64_t mono_ns() {
   timespec ts{};
@@ -139,40 +137,217 @@ struct DmapReader {
   }
 };
 
-bool read_u32(onion_proc_dmap_ctx *ctx, uint64_t va, uint32_t *v) {
-  return DmapReader{ctx}(va, v, 1);
+/* Reads [va, va+bytes) page by page into out (zero-filled where a page cannot
+ * be read); returns the number of readable pages. */
+uint32_t read_pages(const DmapReader &rdr, uint64_t va, uint32_t bytes,
+                    uint32_t *out) {
+  uint32_t ok = 0;
+  const uint32_t per = kPageSize / 4u;
+  for (uint32_t off = 0; off < bytes; off += kPageSize) {
+    uint32_t *dst = out + off / 4u;
+    if (rdr(va + off, dst, per))
+      ++ok;
+    else
+      std::memset(dst, 0, kPageSize);
+  }
+  return ok;
 }
 
-/* A PM4 stream starts with a type-3 header or type-2 filler. */
-bool head_plausible(uint32_t dw) {
-  const uint32_t t = pm4::packet_type(dw);
-  return t == pm4::kType3 || t == pm4::kType2;
+/* Driver module base in the game process (0 if not loaded). */
+uint64_t driver_base(pid_t pid) {
+  uint32_t handle = 0;
+  if (kernel_dynlib_handle(pid, "libSceAgcDriver.sprx", &handle) != 0 ||
+      handle == 0)
+    return 0;
+  const intptr_t base = kernel_dynlib_mapbase_addr(pid, handle);
+  return base > 0 ? static_cast<uint64_t>(base) : 0;
 }
 
-void log_diag(const SlotDiag *diag, int count) {
-  for (int s = 0; s < count; ++s) {
-    const SlotDiag &d = diag[s];
-    if (!d.read_ok) {
-      LOG_INFO("render-probe: slot %u unreadable", d.slot);
-      continue;
+/* Ring VA/size from the driver's ring struct when it reads back sane (inside
+ * the fixed block, plausible size); the FW 10.40 constants otherwise. */
+void resolve_rings(const DmapReader &rdr, uint64_t base) {
+  for (int r = 0; r < 2; ++r) {
+    uint64_t va = kAgcRingVa[r];
+    uint32_t bytes = kAgcRingBytes;
+    if (base != 0) {
+      uint32_t s[4] = {};
+      if (rdr(base + kDrvRingStructOff[r], s, 4)) {
+        const uint64_t p = (static_cast<uint64_t>(s[1]) << 32) | s[0];
+        const uint32_t sz = s[2];
+        if (p >= kAgcBlockVa && p < kAgcBlockVa + kSurveyBytes &&
+            (p & (kPageSize - 1)) == 0 && sz >= kPageSize &&
+            sz <= kMaxRingBytes && (sz & (kPageSize - 1)) == 0) {
+          va = p;
+          bytes = sz;
+        }
+      }
     }
-    uint64_t q[4] = {};
-    std::memcpy(q, d.raw, sizeof(q));
-    LOG_INFO("render-probe: slot %u raw %016llx %016llx %016llx %016llx", d.slot,
-             static_cast<unsigned long long>(q[0]),
-             static_cast<unsigned long long>(q[1]),
-             static_cast<unsigned long long>(q[2]),
-             static_cast<unsigned long long>(q[3]));
-    for (int c = 0; c < kNumCandidates; ++c) {
-      const CandDiag &cd = d.cand[c];
-      if (cd.readable)
-        LOG_INFO("render-probe:   +0x%02x -> %08x %08x %08x %08x",
-                 kPtrCandidates[c], cd.head[0], cd.head[1], cd.head[2],
-                 cd.head[3]);
-      else
-        LOG_INFO("render-probe:   +0x%02x -> unreadable", kPtrCandidates[c]);
+    RingSnap &rs = g_st.ring[r];
+    if (rs.va != va || rs.bytes != bytes) {
+      rs.va = va;
+      rs.bytes = bytes;
+      rs.cur.assign(bytes / 4u, 0u);
+      rs.prev.assign(bytes / 4u, 0u);
+      rs.have_prev = false;
     }
   }
+}
+
+/* Snapshot one ring and collect its INDIRECT_BUFFER packets, newest first:
+ * packets overlapping dwords that changed since the last snapshot come first
+ * (ordered back from the end of the changed span), then the rest. */
+void snapshot_ring(const DmapReader &rdr, RingSnap &rs) {
+  const uint32_t n = rs.bytes / 4u;
+  rs.pages_ok = read_pages(rdr, rs.va, rs.bytes, rs.cur.data());
+  rs.nonzero = 0;
+  rs.changed = 0;
+  rs.chg_first = 0;
+  rs.chg_last = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    if (rs.cur[i] != 0)
+      ++rs.nonzero;
+    if (rs.have_prev && rs.cur[i] != rs.prev[i]) {
+      if (rs.changed == 0)
+        rs.chg_first = i;
+      rs.chg_last = i;
+      ++rs.changed;
+    }
+  }
+
+  std::vector<pm4::IbRef> all;
+  pm4::find_ibs(rs.cur.data(), n, all, kMaxIbsPerRing);
+
+  auto is_fresh = [&](const pm4::IbRef &r) {
+    if (!rs.have_prev || rs.changed == 0)
+      return false;
+    for (uint32_t k = 0; k < 4 && r.pos + k < n; ++k)
+      if (rs.cur[r.pos + k] != rs.prev[r.pos + k])
+        return true;
+    return false;
+  };
+  /* Changed dwords may wrap around the ring end; "newest" is the last fresh
+   * packet before the first unchanged gap after the write cursor. Without a
+   * wptr, approximate by distance back from chg_last (mod ring size). */
+  std::vector<pm4::IbRef> fresh, stale;
+  for (const auto &r : all)
+    (is_fresh(r) ? fresh : stale).push_back(r);
+  const uint32_t anchor = rs.chg_last;
+  std::sort(fresh.begin(), fresh.end(),
+            [&](const pm4::IbRef &a, const pm4::IbRef &b) {
+              const uint32_t da = (anchor + n - a.pos) % n;
+              const uint32_t db = (anchor + n - b.pos) % n;
+              return da < db;
+            });
+  std::sort(stale.begin(), stale.end(),
+            [](const pm4::IbRef &a, const pm4::IbRef &b) {
+              return a.pos > b.pos;
+            });
+  rs.fresh_ibs = static_cast<uint32_t>(fresh.size());
+  rs.ibs = std::move(fresh);
+  rs.ibs.insert(rs.ibs.end(), stale.begin(), stale.end());
+
+  rs.prev.swap(rs.cur);
+  rs.have_prev = true;
+}
+
+void log_driver(const DmapReader &rdr, uint64_t base) {
+  if (base == 0) {
+    LOG_INFO("render-probe: libSceAgcDriver.sprx not found in title");
+    return;
+  }
+  uint32_t g[0x48] = {}; /* global +0x00..+0x120 */
+  const bool g_ok = rdr(base + kDrvGlobalOff, g, 0x48);
+  uint64_t seq = 0;
+  const bool seq_ok =
+      rdr(base + kDrvGlobalOff + 0x1b8, reinterpret_cast<uint32_t *>(&seq), 2);
+  LOG_INFO("render-probe: agcdrv base=0x%llx global_ok=%d fd=%u mode=%u "
+           "block=0x%08x%08x backend=%u hooks=%u seq_ok=%d seq=%llu",
+           static_cast<unsigned long long>(base), g_ok ? 1 : 0, g[1], g[2],
+           g[5], g[4], g[0x11c / 4], g[0x118 / 4], seq_ok ? 1 : 0,
+           static_cast<unsigned long long>(seq));
+  for (int r = 0; r < 2; ++r) {
+    uint32_t s[10] = {};
+    if (rdr(base + kDrvRingStructOff[r], s, 10))
+      LOG_INFO("render-probe: agcdrv ring%d struct %08x %08x %08x %08x %08x "
+               "%08x %08x %08x %08x %08x",
+               r, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9]);
+    else
+      LOG_INFO("render-probe: agcdrv ring%d struct unreadable", r);
+  }
+  /* Block header pages and the two small regions after the rings (rptr/wptr
+   * candidates): first 8 dwords each. */
+  const uint64_t heads[] = {kAgcBlockVa, kAgcBlockVa + 0x400, kAgcBlockVa + 0x800,
+                            kAgcBlockVa + 0x3a000, kAgcBlockVa + 0x3a200};
+  for (uint64_t va : heads) {
+    uint32_t d[8] = {};
+    if (rdr(va, d, 8))
+      LOG_INFO("render-probe: blk 0x%llx: %08x %08x %08x %08x %08x %08x %08x "
+               "%08x",
+               static_cast<unsigned long long>(va), d[0], d[1], d[2], d[3],
+               d[4], d[5], d[6], d[7]);
+    else
+      LOG_INFO("render-probe: blk 0x%llx: unreadable",
+               static_cast<unsigned long long>(va));
+  }
+}
+
+/* Which 64 KiB blocks of the fixed-VA window are mapped, and which hold
+ * INDIRECT_BUFFER packets (only those are listed). */
+void log_survey(const DmapReader &rdr) {
+  std::vector<uint32_t> blk(kSurveyBlock / 4u);
+  uint32_t pages_total = 0, blocks_mapped = 0, listed = 0;
+  for (uint32_t off = 0; off < kSurveyBytes; off += kSurveyBlock) {
+    const uint32_t ok =
+        read_pages(rdr, kSurveyVa + off, kSurveyBlock, blk.data());
+    pages_total += ok;
+    if (ok == 0)
+      continue;
+    ++blocks_mapped;
+    uint32_t nz = 0;
+    for (uint32_t v : blk)
+      nz += v != 0;
+    std::vector<pm4::IbRef> ibs;
+    pm4::find_ibs(blk.data(), static_cast<uint32_t>(blk.size()), ibs, 512);
+    if (!ibs.empty() && listed < 16) {
+      ++listed;
+      LOG_INFO("render-probe: survey 0x%llx pages=%u nz=%u ib=%u first=+0x%x "
+               "va=0x%llx size=%u",
+               static_cast<unsigned long long>(kSurveyVa + off), ok, nz,
+               static_cast<unsigned>(ibs.size()), ibs.front().pos * 4u,
+               static_cast<unsigned long long>(ibs.front().va),
+               ibs.front().size);
+    }
+  }
+  LOG_INFO("render-probe: survey 0x%llx+0x%x mapped_blocks=%u pages=%u "
+           "ib_blocks=%u",
+           static_cast<unsigned long long>(kSurveyVa), kSurveyBytes,
+           blocks_mapped, pages_total, listed);
+}
+
+void log_hist(const pm4::ScanResult &res) {
+  struct Op {
+    uint32_t op, n;
+  };
+  Op top[10] = {};
+  for (uint32_t op = 0; op < 256; ++op) {
+    const uint32_t n = res.op_hist[op];
+    if (n == 0)
+      continue;
+    for (int k = 0; k < 10; ++k) {
+      if (n > top[k].n) {
+        for (int j = 9; j > k; --j)
+          top[j] = top[j - 1];
+        top[k] = Op{op, n};
+        break;
+      }
+    }
+  }
+  LOG_INFO("render-probe: ops %02x:%u %02x:%u %02x:%u %02x:%u %02x:%u %02x:%u "
+           "%02x:%u %02x:%u %02x:%u %02x:%u",
+           top[0].op, top[0].n, top[1].op, top[1].n, top[2].op, top[2].n,
+           top[3].op, top[3].n, top[4].op, top[4].n, top[5].op, top[5].n,
+           top[6].op, top[6].n, top[7].op, top[7].n, top[8].op, top[8].n,
+           top[9].op, top[9].n);
 }
 
 } // namespace
@@ -183,179 +358,119 @@ bool probe(pid_t pid, uint16_t out_w, uint16_t out_h, uint16_t *rw,
     return false;
 
   const uint64_t now = mono_ns();
-  if (pid != g_diag.pid) {
-    g_diag = DiagState{};
-    g_diag.pid = pid;
-    g_diag.first_ns = now;
+  if (pid != g_st.pid) {
+    g_st = State{};
+    g_st.pid = pid;
+    g_st.first_ns = now;
+    g_st.next_diag_ns = now + kDiagFirstNs;
   }
 
   onion_proc_dmap_ctx ctx{};
   if (onion_proc_dmap_init(pid, &ctx) != 0)
     return false;
+  DmapReader rdr{&ctx};
 
-  uint32_t ring_size = 0, write_idx = 0, word8 = 0;
-  if (!read_u32(&ctx, kRingVa + kRingOffSize, &ring_size) ||
-      !read_u32(&ctx, kRingVa + kRingOffIdx, &write_idx))
-    return false;
-  (void)read_u32(&ctx, kRingVa + kRingOffWord8, &word8);
-  if (ring_size == 0 || ring_size > kMaxRing)
-    return false;
+  if (g_st.drv_base == 0 && now >= g_st.drv_next_try_ns) {
+    g_st.drv_base = driver_base(pid);
+    g_st.drv_next_try_ns = now + 10ull * kNsPerSec;
+  }
+  const uint64_t base = g_st.drv_base;
+  resolve_rings(rdr, base);
 
   pm4::ScanConfig cfg;
   cfg.max_dwords = kScanCapDwords;
   pm4::ScanResult res;
 
-  const uint64_t entries = kRingVa + kRingOffEntries;
-  DmapReader rdr{&ctx};
-
-  /* Accepts va when its first dword looks like PM4 and a short pass over it
-   * parses as PM4 (pm4_scan reads page by page, so an overlong size guess
-   * still validates the readable prefix). */
-  auto try_va = [&](uint64_t va, uint32_t size_dwords) -> bool {
-    if (va < kPageSize)
-      return false;
-    uint32_t first = 0;
-    if (!rdr(va, &first, 1) || !head_plausible(first))
-      return false;
-    pm4::ScanResult validate;
-    pm4::ScanConfig vcfg = cfg;
-    vcfg.max_dwords = kValidateDwords;
-    pm4::scan(va, size_dwords, vcfg, validate, rdr);
-    return validate.valid_pm4;
-  };
-
-  SlotDiag diag[kDiagSlots];
-  int diag_count = 0;
-  Hit hitv[kSlotsToTry];
-  int hits = 0;
-
-  for (int n = 0; n < kSlotsToTry && res.draws == 0; ++n) {
-    const uint32_t slot =
-        (write_idx + ring_size - 1u - static_cast<uint32_t>(n)) % ring_size;
-    uint32_t sd[8] = {};
-    const bool slot_ok =
-        rdr(entries + static_cast<uint64_t>(slot) * kSlotBytes, sd, 8);
-    SlotDiag *dg = n < kDiagSlots ? &diag[n] : nullptr;
-    if (dg != nullptr) {
-      dg->slot = slot;
-      dg->read_ok = slot_ok;
-      std::memcpy(dg->raw, sd, sizeof(sd));
-      diag_count = n + 1;
-    }
-    if (!slot_ok)
-      continue;
-
-    uint32_t size_dwords = sd[kSlotSizeDwordIdx];
-    if (size_dwords == 0 || size_dwords > kMaxDcbSizeDwords)
-      size_dwords = cfg.max_dwords;
-
-    uint64_t vals[kNumCandidates] = {};
-    for (int c = 0; c < kNumCandidates; ++c) {
-      std::memcpy(&vals[c], reinterpret_cast<const uint8_t *>(sd) +
-                                kPtrCandidates[c],
-                  sizeof(vals[c]));
-      if (dg != nullptr) {
-        dg->cand[c].value = vals[c];
-        const uint64_t v = vals[c] & kVaMask48;
-        dg->cand[c].readable = v >= kPageSize && rdr(v, dg->cand[c].head, 4);
-      }
-    }
-
-    bool found = false;
-    Hit h;
-    /* Pass 1: the slot field is the DCB address (as is, or tagged above bit
-     * 47). */
-    for (int c = 0; c < kNumCandidates && !found; ++c) {
-      const uint64_t variants[2] = {vals[c], vals[c] & kVaMask48};
-      for (int k = 0; k < 2 && !found; ++k) {
-        if (k == 1 && variants[1] == variants[0])
-          break;
-        if (try_va(variants[k], size_dwords)) {
-          found = true;
-          h.slot = slot;
-          h.off = kPtrCandidates[c];
-          h.via = k == 0 ? Via::Raw : Via::Mask48;
-          h.va = variants[k];
-          h.size = size_dwords;
-        }
-      }
-    }
-    /* Pass 2: the slot field points at a submit descriptor that holds the DCB
-     * address. */
-    for (int c = 0; c < kNumCandidates && !found; ++c) {
-      const uint64_t v = vals[c] & kVaMask48;
-      if (v < kPageSize)
+  /* Interleave the two rings' newest packets; walk each distinct DCB once. */
+  std::vector<uint64_t> walked;
+  uint32_t roots = 0;
+  for (int r = 0; r < 2; ++r)
+    snapshot_ring(rdr, g_st.ring[r]);
+  const size_t n0 = g_st.ring[0].ibs.size(), n1 = g_st.ring[1].ibs.size();
+  for (size_t k = 0; k < std::max(n0, n1) && roots < kMaxRoots &&
+                     res.dwords_walked < cfg.max_dwords;
+       ++k) {
+    for (int r = 0; r < 2; ++r) {
+      const auto &ibs = g_st.ring[r].ibs;
+      if (k >= ibs.size() || roots >= kMaxRoots)
         continue;
-      uint64_t q[kIndirectQwords] = {};
-      if (!rdr(v, reinterpret_cast<uint32_t *>(q), kIndirectQwords * 2))
+      const pm4::IbRef &ib = ibs[k];
+      if (std::find(walked.begin(), walked.end(), ib.va) != walked.end())
         continue;
-      for (int k = 0; k < kIndirectQwords && !found; ++k) {
-        const uint64_t p = q[k] & kVaMask48;
-        if (p == v)
-          continue;
-        if (try_va(p, cfg.max_dwords)) {
-          found = true;
-          h.slot = slot;
-          h.off = kPtrCandidates[c];
-          h.via = Via::Indirect;
-          h.ind_k = k;
-          h.va = p;
-          h.size = cfg.max_dwords;
-        }
-      }
+      walked.push_back(ib.va);
+      ++roots;
+      pm4::scan(ib.va, std::min(ib.size, kPerRootCapDwords), cfg, res, rdr);
     }
-    if (!found)
-      continue;
-
-    if (hits < kSlotsToTry)
-      hitv[hits] = h;
-    ++hits;
-    pm4::scan(h.va, h.size, cfg, res, rdr);
   }
 
   uint16_t w = 0, h = 0;
-  const bool picked = pm4::pick_mode(res, out_w, out_h, &w, &h);
+  const bool picked = res.draws > 0 && pm4::pick_mode(res, out_w, out_h, &w, &h);
 
-  /* Log once on the first success, and a few raw dumps while failing — only
-   * once the title has submitted work (or after a grace period), so an early
-   * probe at game boot does not use up the log. */
-  const bool submitted =
-      write_idx != 0 || now >= g_diag.first_ns + kDiagNoSubmitNs;
-  const bool log_ok = picked && !g_diag.ok_logged;
-  const bool log_fail = !picked && submitted &&
-                        g_diag.fail_logs < kDiagMaxLogs &&
-                        now >= g_diag.next_ns;
-  if (log_ok || log_fail) {
-    if (log_ok)
-      g_diag.ok_logged = true;
+  /* Calibration log: a few full dumps while nothing is picked; then one line
+   * each time the picked mode changes (bounded). */
+  const bool log_fail = !picked && g_st.diag_logs < kDiagMaxLogs &&
+                        now >= g_st.next_diag_ns;
+  const bool log_pick = picked && (w != g_st.last_w || h != g_st.last_h) &&
+                        g_st.pick_logs < kPickLogMax;
+  if (log_fail || log_pick) {
     if (log_fail) {
-      ++g_diag.fail_logs;
-      g_diag.next_ns = now + kDiagGapNs;
+      ++g_st.diag_logs;
+      g_st.next_diag_ns = now + kDiagGapNs;
     }
-    LOG_INFO("render-probe: ring_size=%u write_idx=%u word8=0x%x hits=%d "
-             "draws=%u regw=%u ib=%u walked=%u valid=%d",
-             ring_size, write_idx, word8, hits, res.draws, res.reg_writes,
-             res.ib_follows, res.dwords_walked, res.valid_pm4 ? 1 : 0);
-    for (int n = 0; n < hits && n < kSlotsToTry; ++n)
-      LOG_INFO("render-probe: dcb[%d] slot=%u off=0x%x via=%s/%d va=0x%llx "
-               "size_dw=%u",
-               n, hitv[n].slot, hitv[n].off, via_name(hitv[n].via),
-               hitv[n].ind_k, static_cast<unsigned long long>(hitv[n].va),
-               hitv[n].size);
-    int shown = 0;
-    for (const auto &v : res.votes) {
-      LOG_INFO("render-probe: vote %ux%u x%u src=%u", v.w, v.h, v.count, v.src);
-      if (++shown >= 8)
-        break;
+    const bool full = log_fail || g_st.pick_logs == 0;
+    if (log_pick)
+      ++g_st.pick_logs;
+    for (int r = 0; r < 2; ++r) {
+      const RingSnap &rs = g_st.ring[r];
+      LOG_INFO("render-probe: ring%d va=0x%llx bytes=0x%x pages=%u/%u nz=%u "
+               "chg=%u [0x%x..0x%x] ib=%u fresh=%u",
+               r, static_cast<unsigned long long>(rs.va), rs.bytes, rs.pages_ok,
+               rs.bytes / kPageSize, rs.nonzero, rs.changed, rs.chg_first * 4u,
+               rs.chg_last * 4u, static_cast<unsigned>(rs.ibs.size()),
+               rs.fresh_ibs);
+      if (!full)
+        continue;
+      for (int k = 0; k < kDiagIbs && k < static_cast<int>(rs.ibs.size());
+           ++k) {
+        const pm4::IbRef &ib = rs.ibs[k];
+        uint32_t head[4] = {};
+        const bool ok = rdr(ib.va, head, 4);
+        LOG_INFO("render-probe:   ib +0x%x va=0x%llx size=%u chain=%d -> %s "
+                 "%08x %08x %08x %08x",
+                 ib.pos * 4u, static_cast<unsigned long long>(ib.va), ib.size,
+                 ib.chain ? 1 : 0, ok ? "ok" : "unreadable", head[0], head[1],
+                 head[2], head[3]);
+      }
     }
-    if (log_fail)
-      log_diag(diag, diag_count);
+    LOG_INFO("render-probe: roots=%u ok=%u draws=%u regw=%u ib=%u chain=%u "
+             "walked=%u",
+             roots, res.roots_ok, res.draws, res.reg_writes, res.ib_follows,
+             res.ib_chains, res.dwords_walked);
+    if (full) {
+      int shown = 0;
+      for (const auto &v : res.votes) {
+        LOG_INFO("render-probe: vote %ux%u x%u src=%u", v.w, v.h, v.count,
+                 v.src);
+        if (++shown >= 8)
+          break;
+      }
+      log_hist(res);
+    }
+    /* Driver structs + block survey once, on the 2nd failing dump (~35 s in,
+     * when the rings hold steady-state work). */
+    if (log_fail && !g_st.drv_logged && g_st.diag_logs >= 2) {
+      g_st.drv_logged = true;
+      log_driver(rdr, base);
+      log_survey(rdr);
+    }
     LOG_INFO("render-probe: pick=%d %ux%u (out %ux%u)", picked ? 1 : 0, w, h,
              out_w, out_h);
   }
 
   if (!picked || w == 0 || h == 0)
     return false;
+  g_st.last_w = w;
+  g_st.last_h = h;
   *rw = w;
   *rh = h;
   return true;
