@@ -89,6 +89,10 @@ struct ScanConfig {
   uint32_t max_dwords = 512u * 1024u; /* total dwords walked across all IBs */
   uint32_t max_ib_depth = 3;          /* INDIRECT_BUFFER nesting */
   uint32_t max_votes = 24;            /* distinct (w,h,src) buckets kept */
+  /* Buffers are read one page at a time and cut at the first page that
+   * cannot be read, so a size guess that runs past the mapping still leaves
+   * the readable prefix (power of two). */
+  uint32_t page_bytes = 0x1000u;
 };
 
 struct ScanResult {
@@ -153,6 +157,25 @@ private:
       out_.votes.push_back(VoteEntry{w, h, 1u, src});
   }
 
+  /* Reads up to n dwords at va page by page; returns how many were read before
+   * the first unreadable page (0 if the first page fails). */
+  uint32_t read_prefix(uint64_t va, uint32_t *out, uint32_t n) {
+    const uint64_t page = cfg_.page_bytes ? cfg_.page_bytes : 0x1000u;
+    uint32_t got = 0;
+    while (got < n) {
+      const uint64_t cur = va + static_cast<uint64_t>(got) * 4u;
+      uint64_t chunk = (page - (cur & (page - 1))) / 4u;
+      if (chunk == 0)
+        chunk = 1;
+      if (chunk > n - got)
+        chunk = n - got;
+      if (!read_(cur, out + got, static_cast<uint32_t>(chunk)))
+        break;
+      got += static_cast<uint32_t>(chunk);
+    }
+    return got;
+  }
+
   /* Validate that a window of dwords looks like PM4 (a few type-3 headers in a
    * row with sane counts). Used to accept the root buffer and IB targets. */
   bool looks_like_pm4(const uint32_t *p, uint32_t n) const {
@@ -187,7 +210,8 @@ private:
 
     std::vector<uint32_t> buf;
     buf.resize(size_dwords);
-    if (!read_(va, buf.data(), size_dwords))
+    size_dwords = read_prefix(va, buf.data(), size_dwords);
+    if (size_dwords == 0)
       return;
 
     if (root) {

@@ -311,16 +311,32 @@ bool read_video_out(uint16_t *w, uint16_t *h, float *hz, bool *have_hz) {
   if (!open_fn || !status_fn || !close_fn)
     return false;
 
+  /* Each distinct failure is logged once, so the log says which step fails
+   * (e.g. the open while a game holds the main port) without spamming. */
+  static int64_t logged_fail = 0;
+  auto log_fail = [](const char *what, int64_t code) {
+    if (code == logged_fail)
+      return;
+    logged_fail = code;
+    LOG_WARN("overlay-stats: video-out %s failed: 0x%llx", what,
+             static_cast<unsigned long long>(code));
+  };
+
   const int handle = open_fn(0xFF, 0, 0, nullptr);
-  if (handle < 0)
+  if (handle < 0) {
+    log_fail("open", static_cast<int64_t>(static_cast<uint32_t>(handle)));
     return false;
+  }
   /* PS4 SDK layout: {fullW, fullH, paneW, paneH, u64 refreshRate, ...};
    * oversized and zeroed so a larger PS5 struct cannot overrun. */
   alignas(8) uint8_t st[0x80] = {};
   const int rc = status_fn(handle, st);
   close_fn(handle);
-  if (rc != 0)
+  if (rc != 0) {
+    log_fail("status", static_cast<int64_t>(static_cast<uint32_t>(rc)) |
+                           (int64_t{1} << 40));
     return false;
+  }
   uint32_t full_w = 0, full_h = 0, pane_w = 0, pane_h = 0;
   uint64_t rate = 0;
   std::memcpy(&full_w, st + 0, 4);
@@ -328,8 +344,17 @@ bool read_video_out(uint16_t *w, uint16_t *h, float *hz, bool *have_hz) {
   std::memcpy(&pane_w, st + 8, 4);
   std::memcpy(&pane_h, st + 12, 4);
   std::memcpy(&rate, st + 16, 8);
-  if (full_w == 0 || full_h == 0 || full_w > 8192 || full_h > 8192)
+  static bool logged_ok = false;
+  if (!logged_ok) {
+    logged_ok = true;
+    LOG_INFO("overlay-stats: video-out status full=%ux%u pane=%ux%u rate=%llu",
+             full_w, full_h, pane_w, pane_h,
+             static_cast<unsigned long long>(rate));
+  }
+  if (full_w == 0 || full_h == 0 || full_w > 8192 || full_h > 8192) {
+    log_fail("size check", (int64_t{2} << 40) | full_w);
     return false;
+  }
   *w = static_cast<uint16_t>(full_w);
   *h = static_cast<uint16_t>(full_h);
   /* Only trust the refresh enum when the pane fields look like the PS4
@@ -442,13 +467,52 @@ struct TitleInfo {
   uint32_t sdk = 0;
   bool have_ver = false;
   bool have_sdk = false;
-  bool res_read = false;
-  bool have_res = false;
-  bool have_hz = false;
-  uint16_t out_w = 0;
-  uint16_t out_h = 0;
-  float out_hz = 0.f;
 };
+
+/*
+ * Video-out mode. It is a system setting, not a per-title value, so the last
+ * good read is kept for the whole daemon life. sceVideoOutOpen from the daemon
+ * can fail while a game holds the main port (12-02 log: read at title start
+ * gave 3840x2160, a read 33 s into the game failed and the old per-title cache
+ * then never retried). So: read at worker start and refresh slowly with no
+ * game running; with a game running, only retry while the mode is unknown.
+ */
+struct VideoOutCache {
+  bool valid = false;
+  bool have_hz = false;
+  uint16_t w = 0;
+  uint16_t h = 0;
+  float hz = 0.f;
+  uint64_t next_try_ns = 0;
+};
+
+constexpr uint64_t kVideoOutRefreshNs = 30ull * 1000000000ull;
+constexpr uint64_t kVideoOutRetryNs = 5ull * 1000000000ull;
+
+void refresh_video_out(VideoOutCache *vo, bool title_running, bool wanted) {
+  const uint64_t now = monotonic_ns();
+  if (now < vo->next_try_ns)
+    return;
+  /* Leave a running game alone once the mode is known, and while nothing
+   * shows the mode. */
+  if (title_running && (vo->valid || !wanted)) {
+    vo->next_try_ns = now + kVideoOutRetryNs;
+    return;
+  }
+  uint16_t w = 0, h = 0;
+  float hz = 0.f;
+  bool have_hz = false;
+  if (read_video_out(&w, &h, &hz, &have_hz)) {
+    vo->valid = true;
+    vo->w = w;
+    vo->h = h;
+    vo->hz = hz;
+    vo->have_hz = have_hz;
+    vo->next_try_ns = now + kVideoOutRefreshNs;
+  } else {
+    vo->next_try_ns = now + (vo->valid ? kVideoOutRefreshNs : kVideoOutRetryNs);
+  }
+}
 
 /* ---- flip time base ----------------------------------------------------- */
 
@@ -634,6 +698,7 @@ void *sys_stats_thread(void *args) noexcept {
 
   StaticInfo static_info;
   TitleInfo title;
+  VideoOutCache vo;
   bool was_active = false;
   uint64_t last_rx = 0, last_tx = 0, last_net_ns = 0;
 
@@ -658,7 +723,8 @@ void *sys_stats_thread(void *args) noexcept {
     /* Title-bound values. */
     std::string tid;
     int app_id = 0;
-    if (get_running_app_tid(tid, app_id)) {
+    const bool title_running = get_running_app_tid(tid, app_id);
+    if (title_running) {
       std::strncpy(rec.title_id, tid.c_str(), sizeof(rec.title_id) - 1);
       if (tid != title.tid) {
         title = TitleInfo{};
@@ -696,24 +762,19 @@ void *sys_stats_thread(void *args) noexcept {
       title = TitleInfo{};
     }
 
-    /* Video-out mode: read once per title (and once with no title). RENDER
-     * needs the output mode too, for its aspect filter. */
+    /* Video-out mode (system-wide cache, see VideoOutCache). Read even when
+     * RES is hidden so the mode is already known if the field is switched on
+     * mid-game. RENDER needs the output mode too, for its aspect filter. */
     const bool want_res = of::has(mask, of::kRes);
     const bool want_render = of::has(mask, of::kRender);
-    if (want_res || want_render) {
-      if (!title.res_read) {
-        title.res_read = true;
-        title.have_res = read_video_out(&title.out_w, &title.out_h,
-                                        &title.out_hz, &title.have_hz);
-      }
-      if (want_res && title.have_res) {
-        rec.out_w = title.out_w;
-        rec.out_h = title.out_h;
-        bits |= ONION_SYS_RES;
-        if (title.have_hz) {
-          rec.out_hz = title.out_hz;
-          bits |= ONION_SYS_RES_HZ;
-        }
+    refresh_video_out(&vo, title_running, want_res || want_render);
+    if (want_res && vo.valid) {
+      rec.out_w = vo.w;
+      rec.out_h = vo.h;
+      bits |= ONION_SYS_RES;
+      if (vo.have_hz) {
+        rec.out_hz = vo.hz;
+        bits |= ONION_SYS_RES_HZ;
       }
     }
 
@@ -721,8 +782,10 @@ void *sys_stats_thread(void *args) noexcept {
      * command stream while a title runs. */
     if (want_render && title.pid > 0) {
       uint16_t render_w = 0, render_h = 0;
-      if (onion::daemon::render_res::probe(title.pid, title.out_w, title.out_h,
-                                           &render_w, &render_h)) {
+      const uint16_t out_w = vo.valid ? vo.w : 0;
+      const uint16_t out_h = vo.valid ? vo.h : 0;
+      if (onion::daemon::render_res::probe(title.pid, out_w, out_h, &render_w,
+                                           &render_h)) {
         rec.render_w = render_w;
         rec.render_h = render_h;
         bits |= ONION_SYS_RENDER;

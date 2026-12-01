@@ -190,6 +190,26 @@ int test_pm4_missing_buffer_is_safe() {
   return 0;
 }
 
+int test_pm4_partial_read_overlong_size() {
+  /* One mapped page, but the size guess runs four pages past it (the next
+   * page is unmapped). The readable prefix must still be scanned. */
+  std::map<uint64_t, std::vector<uint32_t>> bufs;
+  std::vector<uint32_t> &s = bufs[0x10000];
+  set_ctx(s, pm4::kRegScreenScissorBr, {(1440u << 16) | 2560u});
+  emit_draw(s);
+  while (s.size() < 1024u)
+    s.push_back(0x80000000u); /* type-2 filler up to the page end */
+
+  pm4::ScanConfig cfg;
+  pm4::ScanResult res;
+  pm4::scan(0x10000, 4096u, cfg, res, MapReader{&bufs});
+
+  TEST_ASSERT_TRUE(res.valid_pm4);
+  TEST_ASSERT_EQ_INT(1, static_cast<int>(res.draws));
+  TEST_ASSERT_TRUE(has_vote(res, 2560, 1440, /*src=*/1));
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_pm4_scan_suite(void) {
@@ -205,5 +225,7 @@ extern "C" int test_pm4_scan_suite(void) {
   failures += onion_test_run("pm4_scan.rejects_garbage", test_pm4_rejects_garbage);
   failures += onion_test_run("pm4_scan.missing_buffer",
                              test_pm4_missing_buffer_is_safe);
+  failures += onion_test_run("pm4_scan.partial_read",
+                             test_pm4_partial_read_overlong_size);
   return failures;
 }
