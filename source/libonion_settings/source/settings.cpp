@@ -884,6 +884,12 @@ void apply_doc_fields(const IniDoc *parser, Settings *out) {
   if (const char *order = ini_get(parser, "overlay.order")) {
     parse_overlay_order(order, &out->overlay_order);
   }
+  out->overlay_layout = overlay_fields::parse_layout(
+      ini_get(parser, "overlay.layout"), out->overlay_layout);
+  out->overlay_bar_fields = overlay_fields::parse_mask(
+      ini_get(parser, "overlay.bar_fields"), out->overlay_bar_fields);
+  out->overlay_detail_fields = overlay_fields::parse_mask(
+      ini_get(parser, "overlay.detail_fields"), out->overlay_detail_fields);
   out->cheats_shortcut_opt =
       parse_cheats_shortcut(ini_get(parser, "shortcuts.cheats_menu"),
                             out->cheats_shortcut_opt);
@@ -933,6 +939,9 @@ bool is_known_settings_key(std::string_view k) {
       "overlay.show_fan_duty",
       "overlay.font_size",
       "overlay.order",
+      "overlay.layout",
+      "overlay.bar_fields",
+      "overlay.detail_fields",
       "shortcuts.cheats_menu",
       "shortcuts.toolbox",
   };
@@ -1169,6 +1178,20 @@ std::string settings_serialize(const Settings &in) {
   b += "# order is the left-to-right metric sequence on the bar.\n";
   b += "# Available values: comma-separated fps, cpu, gpu, memory, ip, fan\n";
   b += "order=" + serialize_overlay_order(in.overlay_order) + "\n";
+  b += "# layout picks the OnionHEN Mod overlay style.\n";
+  b += "# Available values: bar, detail, fps\n";
+  b += "layout=" + std::string(overlay_fields::layout_name(in.overlay_layout)) +
+       "\n";
+  b += "# bar_fields and detail_fields list the fields of each layout.\n";
+  b += "# Available values: none or comma-separated fps, ft, low1, low01, "
+       "fpsmax, p50, p95, p99, stutter, vsync, fpssrc, res, cpu_temp, "
+       "cpu_usage, cpu_all, gpu_temp, vram, ram, "
+       "rss, threads, proc, pwr, fan, fan_thr, ptime, boots, pwrcause, ip, "
+       "net, tid, appver, sdk, fw, model, uptime, kstuff, user\n";
+  b += "bar_fields=" + overlay_fields::serialize_mask(in.overlay_bar_fields) +
+       "\n";
+  b += "detail_fields=" +
+       overlay_fields::serialize_mask(in.overlay_detail_fields) + "\n";
   b += "\n";
   b += "[shortcuts]\n";
   b += "# cheats_menu controls the shortcut that opens the cheats menu.\n";
@@ -1371,6 +1394,14 @@ std::vector<SettingsKeyValue> settings_diff_kv(const Settings &before,
     push("overlay.font_size", overlay_font_size_name(after.overlay_font_size));
   if (before.overlay_order != after.overlay_order)
     push("overlay.order", serialize_overlay_order(after.overlay_order));
+  if (before.overlay_layout != after.overlay_layout)
+    push("overlay.layout", overlay_fields::layout_name(after.overlay_layout));
+  if (before.overlay_bar_fields != after.overlay_bar_fields)
+    push("overlay.bar_fields",
+         overlay_fields::serialize_mask(after.overlay_bar_fields));
+  if (before.overlay_detail_fields != after.overlay_detail_fields)
+    push("overlay.detail_fields",
+         overlay_fields::serialize_mask(after.overlay_detail_fields));
   if (before.cheats_shortcut_opt != after.cheats_shortcut_opt)
     push("shortcuts.cheats_menu",
          cheats_shortcut_name(after.cheats_shortcut_opt));

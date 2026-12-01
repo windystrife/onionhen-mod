@@ -1,0 +1,812 @@
+/* Copyright (C) 2026 OnionHEN Mod contributors — GPL-3.0-or-later.
+ *
+ * OnionHEN Mod overlay statistics.
+ *
+ *   frame_stats_thread  polls the /dev/dce flip counter every ~2 ms while a
+ *                       PS5 title runs and a frame-stat field is shown, and
+ *                       publishes frame time, lows and percentiles.
+ *   sys_stats_thread    1 Hz system / game / power values for the overlay.
+ *
+ * Both publish seqlock records under /system_tmp/onionhen (onion/overlay_stats.h)
+ * and stay idle while no visible overlay field needs them. The data sources
+ * follow PHU Games Tools by ArkSama (https://github.com/ArkSama).
+ */
+#include "daemon_ops.hpp"
+#include "daemon_render_res.hpp"
+#include "globalconf.hpp"
+
+#include <onion/fps_dce.hpp>
+#include <onion/fps_formula.hpp>
+#include <onion/frame_stats.hpp>
+#include <onion/log.h>
+#include <onion/overlay_fields.hpp>
+#include <onion/overlay_stats.h>
+#include <onion/proc_query.h>
+#include <onion/ready.h>
+#include <onion/settings.hpp>
+#include <ps5/kernel.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <string>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/user.h>
+#include <unistd.h>
+#include <vector>
+
+extern "C" {
+int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
+                             uint32_t flags, void *unknown, int *result);
+uint64_t sceKernelGetProcessTimeCounterFrequency(void);
+int sceKernelGetSocPowerConsumption(uint64_t *out);
+int sceKernelIccGetPowerOperatingTime(uint64_t *seconds);
+int sceKernelIccGetPowerNumberOfBootShutdown(uint32_t *count);
+int sceKernelIccGetPowerUpCause(uint32_t *cause);
+int sceKernelGetBasicProductShape(uint32_t *shape);
+int sceKernelGetHwModelName(char *out);
+int sceUserServiceGetForegroundUser(int *user_id);
+
+struct OnionKernelSwVersion {
+  uint64_t size;
+  char version_str[0x1C];
+  uint32_t version;
+  uint64_t pad;
+};
+int sceKernelGetProsperoSystemSwVersion(OnionKernelSwVersion *version);
+}
+
+namespace {
+
+namespace of = onion::overlay_fields;
+
+constexpr uint64_t kNsPerMs = 1000000ull;
+constexpr uint64_t kNsPerSec = 1000000000ull;
+/* PS5 kernel pages are 16 KiB; PHU converts ki_rssize with the same size. */
+constexpr uint64_t kKernelPageBytes = 16384;
+
+uint64_t monotonic_ns() {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * kNsPerSec +
+         static_cast<uint64_t>(ts.tv_nsec);
+}
+
+uint64_t active_fields(const onion::Settings &cfg) {
+  if (!cfg.overlay_enabled)
+    return 0;
+  return of::active_mask(cfg.overlay_layout, cfg.overlay_bar_fields,
+                         cfg.overlay_detail_fields);
+}
+
+/* ---- seqlock publisher -------------------------------------------------- */
+
+template <typename Record> class Publisher {
+public:
+  Publisher(const char *path, uint32_t magic) : path_(path), magic_(magic) {}
+
+  void publish(const Record &rec) {
+    if (!open())
+      return;
+    const uint32_t seq = map_->seq;
+    __atomic_store_n(&map_->seq, seq + 1u, __ATOMIC_RELEASE);
+    Record tmp = rec;
+    tmp.magic = magic_;
+    tmp.seq = seq + 1u; /* stays odd until the final store */
+    std::memcpy(static_cast<void *>(map_), &tmp, sizeof(tmp));
+    __atomic_store_n(&map_->seq, seq + 2u, __ATOMIC_RELEASE);
+  }
+
+  void publish_invalid() {
+    Record rec {};
+    rec.unix_ns = onion_stats_realtime_ns();
+    publish(rec);
+  }
+
+private:
+  bool open() {
+    if (map_)
+      return true;
+    if (failed_)
+      return false;
+    const int fd = ::open(path_, O_RDWR | O_CREAT, 0644);
+    if (fd < 0 || ftruncate(fd, sizeof(Record)) != 0) {
+      LOG_ERROR("overlay-stats: open %s failed: %s", path_,
+                std::strerror(errno));
+      if (fd >= 0)
+        ::close(fd);
+      failed_ = true;
+      return false;
+    }
+    void *p = mmap(nullptr, sizeof(Record), PROT_READ | PROT_WRITE, MAP_SHARED,
+                   fd, 0);
+    ::close(fd);
+    if (p == MAP_FAILED) {
+      LOG_ERROR("overlay-stats: mmap %s failed: %s", path_,
+                std::strerror(errno));
+      failed_ = true;
+      return false;
+    }
+    map_ = static_cast<Record *>(p);
+    std::memset(static_cast<void *>(map_), 0, sizeof(Record));
+    map_->magic = magic_;
+    return true;
+  }
+
+  const char *path_;
+  uint32_t magic_;
+  Record *map_ = nullptr;
+  bool failed_ = false;
+};
+
+/* ---- sys stats sources -------------------------------------------------- */
+
+bool read_kinfo_pid(pid_t pid, struct kinfo_proc *out) {
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
+  size_t len = sizeof(*out);
+  std::memset(out, 0, sizeof(*out));
+  if (sysctl(mib, 4, out, &len, nullptr, 0) != 0 || len < sizeof(int))
+    return false;
+  return out->ki_pid == pid;
+}
+
+bool count_processes(uint32_t *out) {
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
+  size_t len = 0;
+  if (sysctl(mib, 3, nullptr, &len, nullptr, 0) != 0 || len == 0)
+    return false;
+  len += len / 4;
+  std::vector<char> buf(len);
+  if (sysctl(mib, 3, buf.data(), &len, nullptr, 0) != 0)
+    return false;
+  uint32_t n = 0;
+  size_t off = 0;
+  while (off + sizeof(int) <= len) {
+    int structsize = 0;
+    std::memcpy(&structsize, buf.data() + off, sizeof(int));
+    if (structsize <= 0)
+      break;
+    ++n;
+    off += static_cast<size_t>(structsize);
+  }
+  *out = n;
+  return n > 0;
+}
+
+/** Game SDK version, as PHU reads it: sysctl {1, 14, 0x24 | 0x44, pid}. */
+bool read_game_sdk(pid_t pid, uint32_t *out) {
+  auto plausible = [](uint32_t v) {
+    return v >= 0x01000000u && v <= 0x0B000000u;
+  };
+  for (int sub : {0x24, 0x44}) {
+    int mib[4] = {CTL_KERN, KERN_PROC, sub, static_cast<int>(pid)};
+    uint32_t buf[2] = {};
+    size_t len = sizeof(buf);
+    if (sysctl(mib, 4, buf, &len, nullptr, 0) != 0)
+      continue;
+    const uint32_t v = (sub == 0x24) ? buf[0] : buf[1];
+    if ((sub == 0x24 ? len >= 4 : len >= 8) && plausible(v)) {
+      *out = v;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool read_uptime(uint64_t *out) {
+  struct timeval boot {};
+  size_t len = sizeof(boot);
+  if (sysctlbyname("kern.boottime", &boot, &len, nullptr, 0) != 0 ||
+      boot.tv_sec <= 0)
+    return false;
+  const time_t now = time(nullptr);
+  if (now <= boot.tv_sec)
+    return false;
+  *out = static_cast<uint64_t>(now - boot.tv_sec);
+  return true;
+}
+
+/** Sum of the octet counters of every non-loopback link (PHU's method). */
+bool read_net_octets(uint64_t *rx, uint64_t *tx) {
+  struct ifaddrs *list = nullptr;
+  if (getifaddrs(&list) != 0 || !list)
+    return false;
+  uint64_t r = 0, t = 0;
+  bool any = false;
+  for (struct ifaddrs *it = list; it; it = it->ifa_next) {
+    if (!it->ifa_addr || it->ifa_addr->sa_family != AF_LINK || !it->ifa_data)
+      continue;
+    if (it->ifa_flags & IFF_LOOPBACK)
+      continue;
+    const struct if_data *d = static_cast<const struct if_data *>(it->ifa_data);
+    r += d->ifi_ibytes;
+    t += d->ifi_obytes;
+    any = true;
+  }
+  freeifaddrs(list);
+  *rx = r;
+  *tx = t;
+  return any;
+}
+
+/**
+ * SoC power in watts. Like PHU, the unit and the element are unknown: take
+ * the first of the 16 u64 values that falls in a plausible mW, W or uW range.
+ * The raw buffer is logged once so the layout can be refined from a log.
+ */
+bool read_soc_power_w(float *out) {
+  static bool dumped = false;
+  uint64_t buf[16] = {};
+  if (sceKernelGetSocPowerConsumption(buf) != 0)
+    return false;
+  if (!dumped) {
+    dumped = true;
+    for (int i = 0; i < 16; ++i)
+      LOG_INFO("overlay-stats: soc_power[%2d] = %llu (0x%llx)", i,
+               static_cast<unsigned long long>(buf[i]),
+               static_cast<unsigned long long>(buf[i]));
+  }
+  for (uint64_t v : buf) {
+    if (v >= 1000 && v <= 500000) {
+      *out = static_cast<float>(v) / 1000.f;
+      return true;
+    }
+    if (v >= 1 && v <= 500) {
+      *out = static_cast<float>(v);
+      return true;
+    }
+    if (v >= 1000000 && v <= 500000000) {
+      *out = static_cast<float>(v) / 1000000.f;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Video-out mode through a short-lived handle of our own, the same call
+ * sequence as PHU: sceVideoOutOpen(0xFF, main, 0, NULL), GetResolutionStatus,
+ * Close. libSceVideoOut is loaded only when the RES field is first shown.
+ */
+bool read_video_out(uint16_t *w, uint16_t *h, float *hz, bool *have_hz) {
+  using OpenFn = int (*)(int, int, int, const void *);
+  using StatusFn = int (*)(int, void *);
+  using CloseFn = int (*)(int);
+  static bool tried = false;
+  static OpenFn open_fn = nullptr;
+  static StatusFn status_fn = nullptr;
+  static CloseFn close_fn = nullptr;
+  if (!tried) {
+    tried = true;
+    const int module = sceKernelLoadStartModule(
+        "/system/common/lib/libSceVideoOut.sprx", 0, nullptr, 0, nullptr,
+        nullptr);
+    if (module < 0) {
+      LOG_WARN("overlay-stats: libSceVideoOut load failed: 0x%x",
+               static_cast<unsigned>(module));
+      return false;
+    }
+    const uint32_t h_mod = static_cast<uint32_t>(module);
+    open_fn = reinterpret_cast<OpenFn>(
+        kernel_dynlib_dlsym(-1, h_mod, "sceVideoOutOpen"));
+    status_fn = reinterpret_cast<StatusFn>(
+        kernel_dynlib_dlsym(-1, h_mod, "sceVideoOutGetResolutionStatus"));
+    close_fn = reinterpret_cast<CloseFn>(
+        kernel_dynlib_dlsym(-1, h_mod, "sceVideoOutClose"));
+    if (!open_fn || !status_fn || !close_fn)
+      LOG_WARN("overlay-stats: sceVideoOut entry points not resolved");
+  }
+  if (!open_fn || !status_fn || !close_fn)
+    return false;
+
+  const int handle = open_fn(0xFF, 0, 0, nullptr);
+  if (handle < 0)
+    return false;
+  /* PS4 SDK layout: {fullW, fullH, paneW, paneH, u64 refreshRate, ...};
+   * oversized and zeroed so a larger PS5 struct cannot overrun. */
+  alignas(8) uint8_t st[0x80] = {};
+  const int rc = status_fn(handle, st);
+  close_fn(handle);
+  if (rc != 0)
+    return false;
+  uint32_t full_w = 0, full_h = 0, pane_w = 0, pane_h = 0;
+  uint64_t rate = 0;
+  std::memcpy(&full_w, st + 0, 4);
+  std::memcpy(&full_h, st + 4, 4);
+  std::memcpy(&pane_w, st + 8, 4);
+  std::memcpy(&pane_h, st + 12, 4);
+  std::memcpy(&rate, st + 16, 8);
+  if (full_w == 0 || full_h == 0 || full_w > 8192 || full_h > 8192)
+    return false;
+  *w = static_cast<uint16_t>(full_w);
+  *h = static_cast<uint16_t>(full_h);
+  /* Only trust the refresh enum when the pane fields look like the PS4
+   * layout; otherwise show WxH alone. */
+  *have_hz = false;
+  if (pane_w > 0 && pane_w <= full_w && pane_h > 0 && pane_h <= full_h) {
+    switch (rate) {
+    case 1: *hz = 24.f; *have_hz = true; break;
+    case 2: *hz = 50.f; *have_hz = true; break;
+    case 3: *hz = 60.f; *have_hz = true; break;
+    case 6: *hz = 30.f; *have_hz = true; break;
+    case 35: *hz = 120.f; *have_hz = true; break;
+    default: break;
+    }
+  }
+  return true;
+}
+
+/** Reads one string value ("key" : "value") from a small JSON file. */
+bool json_string_value(const char *path, const char *key, char *out,
+                       size_t out_sz) {
+  struct stat st {};
+  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      st.st_size > 256 * 1024)
+    return false;
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0)
+    return false;
+  std::string buf(static_cast<size_t>(st.st_size), '\0');
+  const ssize_t got = read(fd, buf.data(), buf.size());
+  ::close(fd);
+  if (got <= 0)
+    return false;
+  buf.resize(static_cast<size_t>(got));
+  const std::string needle = std::string("\"") + key + "\"";
+  size_t pos = buf.find(needle);
+  if (pos == std::string::npos)
+    return false;
+  pos = buf.find(':', pos + needle.size());
+  if (pos == std::string::npos)
+    return false;
+  pos = buf.find('"', pos + 1);
+  if (pos == std::string::npos)
+    return false;
+  const size_t end = buf.find('"', pos + 1);
+  if (end == std::string::npos || end - pos - 1 >= out_sz)
+    return false;
+  std::memcpy(out, buf.data() + pos + 1, end - pos - 1);
+  out[end - pos - 1] = '\0';
+  return out[0] != '\0';
+}
+
+bool read_app_version(const std::string &tid, char *out, size_t out_sz) {
+  static const char *kPaths[] = {
+      "/system_data/priv/appmeta/%s/param.json",
+      "/system_data/priv/appmeta/external/%s/param.json",
+      "/user/appmeta/%s/param.json",
+  };
+  for (const char *fmt : kPaths) {
+    char path[160];
+    std::snprintf(path, sizeof(path), fmt, tid.c_str());
+    if (json_string_value(path, "contentVersion", out, out_sz))
+      return true;
+  }
+  return false;
+}
+
+/* Values that never change while the daemon runs. */
+struct StaticInfo {
+  bool loaded = false;
+  uint32_t fw = 0;
+  uint32_t shape = 0;
+  char model_name[16] = {};
+  bool have_fw = false;
+  bool have_shape = false;
+  bool have_model_name = false;
+};
+
+void load_static_info(StaticInfo *info) {
+  if (info->loaded)
+    return;
+  info->loaded = true;
+  OnionKernelSwVersion ver {};
+  ver.size = sizeof(ver);
+  if (sceKernelGetProsperoSystemSwVersion(&ver) == 0 && ver.version != 0) {
+    info->fw = ver.version;
+    info->have_fw = true;
+  }
+  uint32_t shape = 0;
+  if (sceKernelGetBasicProductShape(&shape) == 0 && shape != 0xFF) {
+    info->shape = shape;
+    info->have_shape = true;
+  }
+  char name[256] = {};
+  if (sceKernelGetHwModelName(name) == 0 && name[0]) {
+    std::snprintf(info->model_name, sizeof(info->model_name), "%s", name);
+    info->have_model_name = true;
+  }
+  LOG_INFO("overlay-stats: fw=0x%08x shape=%d model=%s",
+           static_cast<unsigned>(info->fw),
+           info->have_shape ? static_cast<int>(info->shape) : -1,
+           info->have_model_name ? info->model_name : "?");
+}
+
+/* Per-title cache: values read once per game launch. */
+struct TitleInfo {
+  std::string tid;
+  pid_t pid = -1;
+  char app_ver[16] = {};
+  uint32_t sdk = 0;
+  bool have_ver = false;
+  bool have_sdk = false;
+  bool res_read = false;
+  bool have_res = false;
+  bool have_hz = false;
+  uint16_t out_w = 0;
+  uint16_t out_h = 0;
+  float out_hz = 0.f;
+};
+
+/* ---- flip time base ----------------------------------------------------- */
+
+/**
+ * PHU times frames with the u64 at DCE out+0x20 (process-time-counter ticks).
+ * The meaning is inferred, so check it before trusting it: during the first
+ * flips the timestamp must advance whenever the counter does, with a sane
+ * interval; otherwise fall back to the poll time.
+ */
+class FlipClock {
+public:
+  enum class Mode { Probing, FlipTs, PollTime };
+
+  void reset() {
+    mode_ = Mode::Probing;
+    have_prev_ = false;
+    good_ = 0;
+    bad_ = 0;
+    seen_ = 0;
+  }
+
+  Mode mode() const { return mode_; }
+
+  /** Returns false while probing; otherwise the time to feed FrameStats. */
+  bool time_ns(uint64_t poll_ns, uint64_t count, uint64_t ts, uint64_t *out) {
+    if (mode_ == Mode::Probing) {
+      if (have_prev_ && count != prev_count_) {
+        /*
+         * A timestamp that stays put while the counter moves is not a flip
+         * time. A long interval is only a stall (loading, suspend), so it
+         * neither confirms nor rejects the timestamp.
+         */
+        const bool advanced = ts > prev_ts_;
+        const double dt_ms =
+            advanced ? ticks_to_ms(ts - prev_ts_) /
+                           static_cast<double>(count - prev_count_)
+                     : 0.0;
+        ++seen_;
+        if (!advanced || dt_ms < 1.0) {
+          if (++bad_ >= 3)
+            mode_ = Mode::PollTime;
+        } else if (dt_ms <= 250.0 && ++good_ >= 16) {
+          mode_ = Mode::FlipTs;
+        }
+        if (mode_ == Mode::Probing && seen_ >= 256)
+          mode_ = Mode::PollTime;
+        if (mode_ != Mode::Probing)
+          LOG_INFO("overlay-stats: frame time base = %s",
+                   mode_ == Mode::FlipTs ? "dce flip timestamp" : "poll time");
+      }
+      if (!have_prev_ || count != prev_count_) {
+        prev_count_ = count;
+        prev_ts_ = ts;
+        have_prev_ = true;
+      }
+      return false;
+    }
+    if (mode_ == Mode::FlipTs) {
+      *out = static_cast<uint64_t>(ticks_to_ms(ts) * 1.0e6);
+      return true;
+    }
+    *out = poll_ns;
+    return true;
+  }
+
+private:
+  static double ticks_to_ms(uint64_t ticks) {
+    static uint64_t freq = 0;
+    if (freq == 0) {
+      freq = sceKernelGetProcessTimeCounterFrequency();
+      if (freq == 0)
+        freq = kNsPerSec;
+    }
+    return static_cast<double>(ticks) * 1000.0 / static_cast<double>(freq);
+  }
+
+  Mode mode_ = Mode::Probing;
+  bool have_prev_ = false;
+  uint64_t prev_count_ = 0;
+  uint64_t prev_ts_ = 0;
+  int good_ = 0;
+  int bad_ = 0;
+  int seen_ = 0;
+};
+
+} // namespace
+
+/* ---- frame stats -------------------------------------------------------- */
+
+void *frame_stats_thread(void *args) noexcept {
+  (void)args;
+  LOG_INFO("overlay-stats: frame stats worker started");
+  Publisher<OnionFrameStats> pub(ONION_SYSTEM_TMP_FRAME_STATS,
+                                 ONION_FRAME_STATS_MAGIC);
+  pub.publish_invalid();
+
+  onion::fps::DceSource dce;
+  onion::fps::FrameStats stats;
+  FlipClock clock;
+  std::string tid;
+  bool active = false;
+  uint64_t next_tid_check = 0;
+  uint64_t next_publish = 0;
+
+  auto go_idle = [&]() {
+    if (active || !tid.empty())
+      pub.publish_invalid();
+    stats.reset();
+    clock.reset();
+    tid.clear();
+    active = false;
+    next_tid_check = 0;
+  };
+
+  while (!g_stack_shutting_down.load(std::memory_order_acquire)) {
+    const onion::Settings cfg = g_settings.snapshot();
+    if (!of::mask_needs_frame_stats(active_fields(cfg)) || dce.unavailable()) {
+      go_idle();
+      dce.close();
+      sleep(1);
+      continue;
+    }
+
+    const uint64_t now = monotonic_ns();
+    if (now >= next_tid_check) {
+      std::string running;
+      int app_id = 0;
+      if (!get_running_app_tid(running, app_id) ||
+          !onion::fps::is_ps5_native_title(running.c_str())) {
+        go_idle();
+        sleep(1);
+        continue;
+      }
+      if (running != tid) {
+        stats.reset();
+        clock.reset();
+        tid = running;
+        LOG_INFO("overlay-stats: frame stats target tid=%s", tid.c_str());
+      }
+      active = true;
+      next_tid_check = now + kNsPerSec;
+    }
+
+    uint64_t count = 0, flip_ts = 0;
+    if (dce.sample(&count, nullptr, &flip_ts)) {
+      uint64_t t = 0;
+      if (clock.time_ns(monotonic_ns(), count, flip_ts, &t))
+        stats.on_poll(t, count);
+    }
+
+    if (now >= next_publish) {
+      const onion::fps::FrameStats::Summary s = stats.summarize();
+      OnionFrameStats rec {};
+      rec.valid = s.valid ? 1 : 0;
+      rec.samples = s.samples;
+      rec.unix_ns = onion_stats_realtime_ns();
+      rec.ft_ms = s.ft_ms;
+      rec.fps_max = s.fps_max;
+      rec.low1_fps = s.low1_fps;
+      rec.low01_fps = s.low01_fps;
+      rec.p50_ms = s.p50_ms;
+      rec.p95_ms = s.p95_ms;
+      rec.p99_ms = s.p99_ms;
+      rec.stutter = s.stutter;
+      std::strncpy(rec.title_id, tid.c_str(), sizeof(rec.title_id) - 1);
+      pub.publish(rec);
+      next_publish = now + 100 * kNsPerMs;
+    }
+    usleep(2000);
+  }
+  pub.publish_invalid();
+  return nullptr;
+}
+
+/* ---- sys stats ---------------------------------------------------------- */
+
+void *sys_stats_thread(void *args) noexcept {
+  (void)args;
+  LOG_INFO("overlay-stats: sys stats worker started");
+  Publisher<OnionSysStats> pub(ONION_SYSTEM_TMP_SYS_STATS,
+                               ONION_SYS_STATS_MAGIC);
+  pub.publish_invalid();
+
+  StaticInfo static_info;
+  TitleInfo title;
+  bool was_active = false;
+  uint64_t last_rx = 0, last_tx = 0, last_net_ns = 0;
+
+  while (!g_stack_shutting_down.load(std::memory_order_acquire)) {
+    const onion::Settings cfg = g_settings.snapshot();
+    const uint64_t mask = active_fields(cfg);
+    if (!of::mask_needs_sys_stats(mask)) {
+      if (was_active)
+        pub.publish_invalid();
+      was_active = false;
+      last_net_ns = 0;
+      sleep(1);
+      continue;
+    }
+    was_active = true;
+    load_static_info(&static_info);
+
+    OnionSysStats rec {};
+    rec.game_pid = -1;
+    uint32_t bits = 0;
+
+    /* Title-bound values. */
+    std::string tid;
+    int app_id = 0;
+    if (get_running_app_tid(tid, app_id)) {
+      std::strncpy(rec.title_id, tid.c_str(), sizeof(rec.title_id) - 1);
+      if (tid != title.tid) {
+        title = TitleInfo{};
+        title.tid = tid;
+        title.have_ver =
+            read_app_version(tid, title.app_ver, sizeof(title.app_ver));
+      }
+      if (title.pid <= 0 || !onion_proc_is_alive(title.pid)) {
+        onion_bigapp_process_t proc {};
+        title.pid = onion_resolve_running_bigapp(&proc) == 0 ? proc.pid : -1;
+        title.have_sdk = false;
+      }
+      if (title.pid > 0 && !title.have_sdk)
+        title.have_sdk = read_game_sdk(title.pid, &title.sdk);
+      if (title.have_ver) {
+        std::memcpy(rec.app_ver, title.app_ver, sizeof(rec.app_ver));
+        bits |= ONION_SYS_APPVER;
+      }
+      if (title.have_sdk) {
+        rec.game_sdk = title.sdk;
+        bits |= ONION_SYS_SDK;
+      }
+      if (title.pid > 0 &&
+          (of::has(mask, of::kRss) || of::has(mask, of::kThreads))) {
+        struct kinfo_proc ki {};
+        if (read_kinfo_pid(title.pid, &ki)) {
+          rec.game_pid = title.pid;
+          rec.game_rss_bytes =
+              static_cast<uint64_t>(ki.ki_rssize) * kKernelPageBytes;
+          rec.game_threads = static_cast<uint32_t>(ki.ki_numthreads);
+          bits |= ONION_SYS_GAME_PROC;
+        }
+      }
+    } else if (!title.tid.empty()) {
+      title = TitleInfo{};
+    }
+
+    /* Video-out mode: read once per title (and once with no title). RENDER
+     * needs the output mode too, for its aspect filter. */
+    const bool want_res = of::has(mask, of::kRes);
+    const bool want_render = of::has(mask, of::kRender);
+    if (want_res || want_render) {
+      if (!title.res_read) {
+        title.res_read = true;
+        title.have_res = read_video_out(&title.out_w, &title.out_h,
+                                        &title.out_hz, &title.have_hz);
+      }
+      if (want_res && title.have_res) {
+        rec.out_w = title.out_w;
+        rec.out_h = title.out_h;
+        bits |= ONION_SYS_RES;
+        if (title.have_hz) {
+          rec.out_hz = title.out_hz;
+          bits |= ONION_SYS_RES_HZ;
+        }
+      }
+    }
+
+    /* Internal 3D render mode: probed live (dynamic resolution) from the DCB
+     * command stream while a title runs. */
+    if (want_render && title.pid > 0) {
+      uint16_t render_w = 0, render_h = 0;
+      if (onion::daemon::render_res::probe(title.pid, title.out_w, title.out_h,
+                                           &render_w, &render_h)) {
+        rec.render_w = render_w;
+        rec.render_h = render_h;
+        bits |= ONION_SYS_RENDER;
+      }
+    }
+
+    if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))
+      bits |= ONION_SYS_PROC_COUNT;
+
+    if (of::has(mask, of::kPwr) && read_soc_power_w(&rec.pwr_w))
+      bits |= ONION_SYS_PWR;
+
+    if (of::has(mask, of::kPTime)) {
+      uint64_t seconds = 0;
+      if (sceKernelIccGetPowerOperatingTime(&seconds) == 0) {
+        rec.power_hours = static_cast<uint32_t>(seconds / 3600u);
+        bits |= ONION_SYS_PTIME;
+      }
+    }
+    if (of::has(mask, of::kBoots)) {
+      uint32_t v = 0;
+      if (sceKernelIccGetPowerNumberOfBootShutdown(&v) == 0) {
+        rec.boots = v;
+        bits |= ONION_SYS_BOOTS;
+      }
+    }
+    if (of::has(mask, of::kPwrCause)) {
+      uint32_t v = 0;
+      if (sceKernelIccGetPowerUpCause(&v) == 0) {
+        rec.pwr_cause = v;
+        bits |= ONION_SYS_PWRCAUSE;
+      }
+    }
+
+    if (of::has(mask, of::kNet)) {
+      uint64_t rx = 0, tx = 0;
+      const uint64_t now = monotonic_ns();
+      if (read_net_octets(&rx, &tx)) {
+        if (last_net_ns != 0 && now > last_net_ns + 100 * kNsPerMs) {
+          const double dt = static_cast<double>(now - last_net_ns) / 1e9;
+          const uint64_t drx = rx >= last_rx ? rx - last_rx : 0;
+          const uint64_t dtx = tx >= last_tx ? tx - last_tx : 0;
+          rec.net_rx_kbs = static_cast<float>(drx / 1024.0 / dt);
+          rec.net_tx_kbs = static_cast<float>(dtx / 1024.0 / dt);
+          bits |= ONION_SYS_NET;
+        }
+        last_rx = rx;
+        last_tx = tx;
+        last_net_ns = now;
+      }
+    } else {
+      last_net_ns = 0;
+    }
+
+    if (static_info.have_fw) {
+      rec.fw_version = static_info.fw;
+      bits |= ONION_SYS_FW;
+    }
+    if (static_info.have_shape) {
+      rec.model_shape = static_info.shape;
+      bits |= ONION_SYS_MODEL;
+    }
+    if (static_info.have_model_name) {
+      std::memcpy(rec.model_name, static_info.model_name,
+                  sizeof(rec.model_name));
+      bits |= ONION_SYS_MODEL_NAME;
+    }
+    if (read_uptime(&rec.uptime_s))
+      bits |= ONION_SYS_UPTIME;
+    rec.kstuff = onion_ready_is_set(ONION_READY_KSTUFF) ? 1 : 0;
+    bits |= ONION_SYS_KSTUFF;
+    if (of::has(mask, of::kUser)) {
+      int user = -1;
+      if (sceUserServiceGetForegroundUser(&user) == 0 && user != -1) {
+        rec.user_id = user;
+        bits |= ONION_SYS_USER;
+      }
+    }
+
+    rec.valid_bits = bits;
+    rec.unix_ns = onion_stats_realtime_ns();
+    pub.publish(rec);
+    sleep(1);
+  }
+  pub.publish_invalid();
+  return nullptr;
+}

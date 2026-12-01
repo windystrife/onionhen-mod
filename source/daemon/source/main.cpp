@@ -212,6 +212,8 @@ bool start_worker_threads(pthread_t *app_jailbreak_thr, pthread_t *msg_thr) {
   start_optional_worker("fan maintenance", fan_maintenance_thread);
   start_optional_worker("FPS sampler", fps_sampler_thread);
   start_optional_worker("vsync FPS sampler", vsync_fps_sampler_thread);
+  start_optional_worker("overlay frame stats", frame_stats_thread);
+  start_optional_worker("overlay sys stats", sys_stats_thread);
   start_optional_worker("resume recovery", resume_recovery_thread);
   return true;
 }

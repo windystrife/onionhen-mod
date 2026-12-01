@@ -37,8 +37,11 @@ public:
   int last_errno() const { return last_errno_; }
   const char *request_abi_name() const;
 
-  /** Read the current flip count. False on ioctl error. */
-  bool sample(uint64_t *count, DceSampleStatus *status = nullptr);
+  /** Read the current flip count. False on ioctl error.
+   *  flip_ts (optional) receives the u64 at out+0x20, the time of the last
+   *  flip in sceKernelGetProcessTimeCounter ticks (as PHU reads it). */
+  bool sample(uint64_t *count, DceSampleStatus *status = nullptr,
+              uint64_t *flip_ts = nullptr);
 
 private:
   int fd_ = -1;

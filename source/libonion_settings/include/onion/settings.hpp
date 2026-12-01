@@ -44,6 +44,8 @@ extern "C++" {
 #include <utility>
 #include <vector>
 
+#include "overlay_fields.hpp"
+
 namespace onion {
 
 // Single authoritative filesystem path (daemon-owned).
@@ -401,6 +403,12 @@ struct Settings {
   int overlay_font_size = kOverlayFontMedium;
   /** Display order of the six metrics; values are kOverlayMetric*. */
   std::array<int, kOverlayMetricCount> overlay_order = kOverlayOrderDefault;
+  /** OnionHEN Mod: overlay_fields::kLayoutBar / kLayoutDetail / kLayoutFps. */
+  int overlay_layout = overlay_fields::kLayoutBar;
+  /** OnionHEN Mod: fields of the Gon layout, one bit per overlay_fields::Field. */
+  uint64_t overlay_bar_fields = overlay_fields::kDefaultBarMask;
+  /** OnionHEN Mod: fields of the Chi tiet layout. */
+  uint64_t overlay_detail_fields = overlay_fields::kDefaultDetailMask;
 
   // [shortcuts]
   int cheats_shortcut_opt = 0;

@@ -20,6 +20,8 @@ constexpr uint64_t kArg0 = 0x10000000AULL;
 constexpr uint64_t kArg1 = 0x8000000000ULL;
 constexpr size_t kOutBytes = 0x60;
 constexpr size_t kCountOff = 8; /* PHU: outbuf+8 is the flip counter */
+/* PHU: outbuf+0x20 is the flip time in process-time-counter ticks. */
+constexpr size_t kFlipTsOff = 0x20;
 
 struct DceIoctlArg {
   uint64_t selector;
@@ -99,7 +101,8 @@ bool DceSource::open() {
   return true;
 }
 
-bool DceSource::sample(uint64_t *count, DceSampleStatus *status) {
+bool DceSource::sample(uint64_t *count, DceSampleStatus *status,
+                       uint64_t *flip_ts) {
   if (!count) {
     set_status(status, DceSampleStatus::InvalidArgument);
     return false;
@@ -161,6 +164,8 @@ bool DceSource::sample(uint64_t *count, DceSampleStatus *status) {
     logged_abi_ = true;
   }
   std::memcpy(count, out + kCountOff, sizeof(*count));
+  if (flip_ts)
+    std::memcpy(flip_ts, out + kFlipTsOff, sizeof(*flip_ts));
   last_errno_ = 0;
   set_status(status, DceSampleStatus::Ok);
   return true;

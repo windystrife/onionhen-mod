@@ -97,6 +97,8 @@ const ExactValueEntry kExactValues[] = {
      +[]() -> std::string { return int_str(shellui_settings().overlay_pos); }},
     {"id_overlay_align",
      +[]() -> std::string { return int_str(shellui_settings().overlay_align); }},
+    {"id_overlay_layout",
+     +[]() -> std::string { return int_str(shellui_settings().overlay_layout); }},
     {"id_overlay_font_size",
      +[]() -> std::string { return int_str(shellui_settings().overlay_font_size); }},
     {"id_overlay_fps_order",
@@ -246,6 +248,21 @@ bool try_external_sprx_value(const std::string &id, std::string &out) {
   return true;
 }
 
+/* OnionHEN Mod: id_om_b_<field> / id_om_d_<field> overlay field toggles. */
+bool try_overlay_field_value(const std::string &id, std::string &out) {
+  const bool bar = id.rfind("id_om_b_", 0) == 0;
+  const bool detail = !bar && id.rfind("id_om_d_", 0) == 0;
+  if (!bar && !detail)
+    return false;
+  const auto *info = onion::overlay_fields::field_by_id(id.substr(8));
+  if (!info)
+    return false;
+  const onion::Settings cfg = shellui_settings();
+  out = bool_str(onion::overlay_fields::has(
+      bar ? cfg.overlay_bar_fields : cfg.overlay_detail_fields, info->field));
+  return true;
+}
+
 bool try_dynamic_control_value(const std::string &id, std::string &out) {
   return onion::shellui::dynamic_ui::resolve_control_value(id, out);
 }
@@ -258,6 +275,8 @@ std::string resolve_toolbox_control_value(const std::string &id) {
   if (try_payload_control_value(id, value))
     return value;
   if (try_exact_value(id, value))
+    return value;
+  if (try_overlay_field_value(id, value))
     return value;
   if (try_cheat_value(id, value))
     return value;

@@ -61,6 +61,10 @@ void *fan_maintenance_thread(void *args) noexcept;
 void *fps_sampler_thread(void *args) noexcept;
 /** V-sync FPS sampler: feeds the FPS sampler when render counters are invalid. */
 void *vsync_fps_sampler_thread(void *args) noexcept;
+/** OnionHEN Mod: per-flip frame statistics for the overlay (frame_stats). */
+void *frame_stats_thread(void *args) noexcept;
+/** OnionHEN Mod: 1 Hz system / game / power values for the overlay. */
+void *sys_stats_thread(void *args) noexcept;
 
 /* Target kernel adapters backing TargetCredManager. */
 bool target_kernel_is_alive(pid_t pid) noexcept;

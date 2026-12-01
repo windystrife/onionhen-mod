@@ -178,7 +178,9 @@ inline bool valid_sprx_config_id(std::string_view id) {
 
 inline bool valid_overlay_metric_id(std::string_view id) {
   return id == "fps" || id == "cpu" || id == "gpu" || id == "memory" ||
-         id == "ip" || id == "fan";
+         id == "ip" || id == "fan" ||
+         /* OnionHEN Mod field pages */
+         id == "bar" || id == "detail";
 }
 
 inline bool valid_payload_config_id(std::string_view id) {

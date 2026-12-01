@@ -1,30 +1,60 @@
 /* Copyright (C) 2025 OnionHEN / LightningMods — OnPress overlay domain */
 #include "onpress.hpp"
+#include "overlay_mod.hpp"
 #include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 
 void RemoveGameWidget(RemoveWidget widget);
-bool CreateGameWidget(CreateWidget widget);
 
-/** Tear down all segments, recompute horizontal packing, rebuild enabled ones. */
+/**
+ * OnionHEN Mod: the stock six-segment bar is replaced by the field-driven
+ * overlay (overlay_mod.cpp). Stock widgets are still removed in case an
+ * older build left them on the game scene.
+ */
 void rebuild_overlay_bar() {
   RemoveGameWidget(REMOVE_ALL_OVERLAYS);
   apply_overlay_layout();
-  const onion::Settings cfg = shellui_settings();
-  if (!cfg.overlay_enabled)
-    return;
-  if (cfg.overlay_fps)
-    CreateGameWidget(CREATE_FPS_OVERLAY);
-  if (cfg.overlay_cpu || cfg.all_cpu_usage)
-    CreateGameWidget(CREATE_CPU_OVERLAY);
-  if (cfg.overlay_gpu)
-    CreateGameWidget(CREATE_GPU_OVERLAY);
-  if (cfg.overlay_ram)
-    CreateGameWidget(CREATE_RAM_OVERLAY);
-  if (cfg.overlay_ip)
-    CreateGameWidget(CREATE_IP_OVERLAY);
-  if (cfg.overlay_fan)
-    CreateGameWidget(CREATE_FAN_OVERLAY);
+  onion::shellui::overlay_mod::rebuild();
+}
+
+static OnPressResult id_overlay_layout(OnPressContext &ctx) {
+  const int layout = atoi(ctx.value.c_str());
+  if (layout == ctx.pending.overlay_layout)
+    return OnPressResult::EarlyReturn;
+  if (layout < onion::overlay_fields::kLayoutBar ||
+      layout > onion::overlay_fields::kLayoutFps)
+    return OnPressResult::EarlyReturn;
+  ctx.pending.overlay_layout = layout;
+  ctx.rebuild_overlay = true;
+  return OnPressResult::Handled;
+}
+
+/* id_om_b_<field> toggles a Gọn field, id_om_d_<field> a Chi tiết field. */
+static OnPressResult overlay_field_toggle(OnPressContext &ctx) {
+  const bool bar = ctx.id.rfind("id_om_b_", 0) == 0;
+  const auto *info = onion::overlay_fields::field_by_id(
+      std::string_view(ctx.id).substr(std::strlen("id_om_b_")));
+  if (!info)
+    return OnPressResult::NotMine;
+  uint64_t &mask =
+      bar ? ctx.pending.overlay_bar_fields : ctx.pending.overlay_detail_fields;
+  const bool on = onion::overlay_fields::has(mask, info->field);
+  if (atoi(ctx.value.c_str()) == static_cast<int>(on))
+    return OnPressResult::EarlyReturn;
+  mask ^= onion::overlay_fields::bit(info->field);
+  ctx.rebuild_overlay = true;
+  return OnPressResult::Handled;
+}
+
+static const OnPressPrefixEntry kPrefix[] = {
+    {"id_om_b_", overlay_field_toggle},
+    {"id_om_d_", overlay_field_toggle},
+};
+
+const OnPressPrefixEntry *onpress_overlay_prefix(size_t *count) {
+  *count = sizeof(kPrefix) / sizeof(kPrefix[0]);
+  return kPrefix;
 }
 
 static OnPressResult toggle_overlay_flag(OnPressContext &ctx, bool &flag) {
@@ -164,6 +194,7 @@ static OnPressResult id_overlay_fan_order(OnPressContext &ctx) {
 
 static const OnPressExactEntry kExact[] = {
     {"id_overlay_enabled", id_overlay_enabled},
+    {"id_overlay_layout", id_overlay_layout},
     {"id_overlay_background", id_overlay_background},
     {"id_overlay_gpu", id_overlay_gpu},
     {"id_overlay_cpu", id_overlay_cpu},

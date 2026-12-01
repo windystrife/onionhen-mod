@@ -61,6 +61,8 @@ struct OnPressPrefixEntry {
 
 /* Domain tables (defined in onpress_*.cpp). */
 const OnPressExactEntry *onpress_overlay_exact(size_t *count);
+/** OnionHEN Mod: id_om_b_* / id_om_d_* overlay field toggles. */
+const OnPressPrefixEntry *onpress_overlay_prefix(size_t *count);
 const OnPressExactEntry *onpress_network_exact(size_t *count);
 const OnPressExactEntry *onpress_system_exact(size_t *count);
 const OnPressExactEntry *onpress_misc_root_exact(size_t *count);

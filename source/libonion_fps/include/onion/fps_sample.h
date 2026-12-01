@@ -44,7 +44,10 @@ struct OnionFpsSample {
   uint32_t pad_align;
   uint64_t unix_ns;
   char title_id[16];
-  uint8_t reserved[80];
+  float vsync_fps;     /* OnionHEN Mod: scanout rate from the vsync sampler */
+  uint8_t vsync_valid; /* OnionHEN Mod */
+  uint8_t pad_mod[3];
+  uint8_t reserved[72];
 };
 
 static inline uint64_t onion_fps_realtime_ns(void) {

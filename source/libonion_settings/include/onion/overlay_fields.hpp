@@ -1,0 +1,283 @@
+/* Copyright (C) 2026 OnionHEN Mod contributors — GPL-3.0-or-later.
+ *
+ * OnionHEN Mod overlay field registry.
+ *
+ * PHU v1.14.5 also lists CPU FREQ, GPU FREQ, RENDER and APU TEMP. Its binary
+ * has no source for the first three (always -1, never drawn), and its APU
+ * TEMP is sceKernelGetCpuTemperature, i.e. the same value as CPU TEMP, so
+ * none of them is offered here.
+ *
+ * One bit per field in Settings::overlay_bar_fields / overlay_detail_fields.
+ * Bit positions are persisted only through the CSV ids below (config.ini
+ * stores names, never numbers), so the enum may be reordered as long as the
+ * ids stay stable. Header-only so daemon, ShellUI and host tests share it.
+ */
+#pragma once
+
+#ifdef __cplusplus
+extern "C++" {
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace onion::overlay_fields {
+
+enum class Group : uint8_t { Perf, Cpu, Gpu, Mem, Pwr, Net, Sys };
+inline constexpr int kGroupCount = 7;
+
+/** Where the value of a field is produced. */
+enum class Source : uint8_t {
+  Fps,     /**< daemon libonion_fps seqlock (existing) */
+  Frame,   /**< daemon frame-stats seqlock (Mod) */
+  Sys,     /**< daemon sys-stats seqlock (Mod) */
+  ShellUI, /**< sampled inside ShellUI like stock OnionHEN */
+};
+
+enum Field : uint8_t {
+  kFps,
+  kFt,
+  kLow1,
+  kLow01,
+  kFpsMax,
+  kP50,
+  kP95,
+  kP99,
+  kStutter,
+  kVsync,
+  kFpsSrc,
+  kRes,
+  kCpuTemp,
+  kCpuUsage,
+  kCpuAll,
+  kGpuTemp,
+  kVram,
+  kRam,
+  kRss,
+  kThreads,
+  kProc,
+  kPwr,
+  kFan,
+  kFanMode,
+  kPTime,
+  kBoots,
+  kPwrCause,
+  kIp,
+  kNet,
+  kTid,
+  kAppVer,
+  kSdk,
+  kFw,
+  kModel,
+  kUptime,
+  kKstuff,
+  kUser,
+  kRender,
+  kFieldCount
+};
+static_assert(kFieldCount <= 64, "field mask is a uint64_t");
+
+struct FieldInfo {
+  Field field;
+  const char *id;           /**< CSV token in config.ini and Toolbox id suffix */
+  const char *bar_label;    /**< short overlay label (Gọn layout) */
+  const char *detail_label; /**< overlay label in the Chi tiết layout */
+  Group group;
+  Source source;
+  /** In the Gọn layout, drop the label when the previous visible field in the
+   *  same group carries the same bar_label (CPU 61°C 43% 3500MHz). */
+  bool cont;
+};
+
+// clang-format off
+inline constexpr FieldInfo kFields[kFieldCount] = {
+  {kFps,      "fps",       "FPS",    "FPS",          Group::Perf, Source::Fps,     false},
+  {kFt,       "ft",        "FT",     "FRAME",        Group::Perf, Source::Frame,   false},
+  {kLow1,     "low1",      "1%L",    "1% LOW",       Group::Perf, Source::Frame,   false},
+  {kLow01,    "low01",     "0.1%L",  "0.1% LOW",     Group::Perf, Source::Frame,   false},
+  {kFpsMax,   "fpsmax",    "MAX",    "FPS MAX",      Group::Perf, Source::Frame,   false},
+  {kP50,      "p50",       "P50",    "FRAME P50",    Group::Perf, Source::Frame,   false},
+  {kP95,      "p95",       "P95",    "FRAME P95",    Group::Perf, Source::Frame,   false},
+  {kP99,      "p99",       "P99",    "FRAME P99",    Group::Perf, Source::Frame,   false},
+  {kStutter,  "stutter",   "STUT",   "STUTTER",      Group::Perf, Source::Frame,   false},
+  {kVsync,    "vsync",     "VSYNC",  "FPS V-SYNC",   Group::Perf, Source::Fps,     false},
+  {kFpsSrc,   "fpssrc",    "SRC",    "FPS SOURCE",   Group::Perf, Source::Fps,     false},
+  {kRes,      "res",       "RES",    "RES",          Group::Perf, Source::Sys,     false},
+  {kCpuTemp,  "cpu_temp",  "CPU",    "CPU TEMP",     Group::Cpu,  Source::ShellUI, false},
+  {kCpuUsage, "cpu_usage", "CPU",    "CPU",          Group::Cpu,  Source::ShellUI, true},
+  {kCpuAll,   "cpu_all",   "CPU",    "CPU ALL",      Group::Cpu,  Source::ShellUI, true},
+  {kGpuTemp,  "gpu_temp",  "GPU",    "GPU TEMP",     Group::Gpu,  Source::ShellUI, false},
+  {kVram,     "vram",      "VRAM",   "VRAM",         Group::Gpu,  Source::ShellUI, false},
+  {kRam,      "ram",       "RAM",    "RAM",          Group::Mem,  Source::ShellUI, false},
+  {kRss,      "rss",       "RSS",    "RSS",          Group::Mem,  Source::Sys,     false},
+  {kThreads,  "threads",   "THR",    "THREADS",      Group::Mem,  Source::Sys,     false},
+  {kProc,     "proc",      "PROC",   "PROC",         Group::Mem,  Source::Sys,     false},
+  {kPwr,      "pwr",       "PWR",    "PWR",          Group::Pwr,  Source::Sys,     false},
+  {kFan,      "fan",       "FAN",    "FAN",          Group::Pwr,  Source::ShellUI, false},
+  {kFanMode,  "fan_thr",   "FAN",    "FAN MODE",     Group::Pwr,  Source::ShellUI, true},
+  {kPTime,    "ptime",     "PTIME",  "POWER TIME",   Group::Pwr,  Source::Sys,     false},
+  {kBoots,    "boots",     "BOOTS",  "BOOTS",        Group::Pwr,  Source::Sys,     false},
+  {kPwrCause, "pwrcause",  "CAUSE",  "PWRCAUSE",     Group::Pwr,  Source::Sys,     false},
+  {kIp,       "ip",        "IP",     "IP",           Group::Net,  Source::ShellUI, false},
+  {kNet,      "net",       "NET",    "NET",          Group::Net,  Source::Sys,     false},
+  {kTid,      "tid",       "TID",    "TID",          Group::Sys,  Source::Fps,     false},
+  {kAppVer,   "appver",    "VER",    "APP VER",      Group::Sys,  Source::Sys,     false},
+  {kSdk,      "sdk",       "SDK",    "GAME SDK",     Group::Sys,  Source::Sys,     false},
+  {kFw,       "fw",        "FW",     "FW",           Group::Sys,  Source::Sys,     false},
+  {kModel,    "model",     "MODEL",  "MODEL",        Group::Sys,  Source::Sys,     false},
+  {kUptime,   "uptime",    "UP",     "UPTIME",       Group::Sys,  Source::Sys,     false},
+  {kKstuff,   "kstuff",    "KSTUFF", "KSTUFF",       Group::Sys,  Source::Sys,     false},
+  {kUser,     "user",      "USER",   "USER",         Group::Sys,  Source::Sys,     false},
+  {kRender,   "render",    "RENDER", "RENDER",       Group::Perf, Source::Sys,     false},
+};
+// clang-format on
+
+namespace detail {
+constexpr bool registry_in_order() {
+  for (int i = 0; i < kFieldCount; ++i) {
+    if (static_cast<int>(kFields[i].field) != i)
+      return false;
+  }
+  return true;
+}
+} // namespace detail
+static_assert(detail::registry_in_order(), "kFields must follow enum order");
+
+/** Group tag shown as the column header in the Chi tiết layout. */
+inline constexpr const char *kGroupTags[kGroupCount] = {
+    "PERF", "CPU", "GPU", "MEM", "PWR", "NET", "SYS"};
+
+/** Group colour, 0xRRGGBB, from the stock OnionHEN palette. */
+inline constexpr uint32_t kGroupColors[kGroupCount] = {
+    0xFFE600u, 0x66FF66u, 0xB366FFu, 0xFFB34Du, 0x33E0FFu, 0x80B3FFu, 0xC9C9D6u};
+
+inline constexpr int kLayoutBar = 0;
+inline constexpr int kLayoutDetail = 1;
+inline constexpr int kLayoutFps = 2;
+
+inline constexpr uint64_t bit(Field f) { return uint64_t{1} << f; }
+
+inline constexpr uint64_t kAllFieldsMask =
+    (kFieldCount == 64) ? ~uint64_t{0} : ((uint64_t{1} << kFieldCount) - 1);
+
+inline constexpr uint64_t kDefaultBarMask =
+    bit(kFps) | bit(kFt) | bit(kLow1) | bit(kCpuTemp) | bit(kCpuUsage) |
+    bit(kGpuTemp) | bit(kVram) | bit(kRam) | bit(kPwr) | bit(kFan);
+
+inline constexpr uint64_t kDefaultDetailMask =
+    bit(kFps) | bit(kFt) | bit(kLow1) | bit(kLow01) | bit(kP95) | bit(kP99) |
+    bit(kStutter) | bit(kVsync) | bit(kFpsSrc) | bit(kRes) | bit(kCpuTemp) |
+    bit(kCpuUsage) | bit(kGpuTemp) | bit(kVram) | bit(kRam) | bit(kRss) |
+    bit(kPwr) | bit(kFan) | bit(kNet) | bit(kTid) | bit(kAppVer) | bit(kFw) |
+    bit(kUptime) | bit(kRender);
+
+/** Fields of the Chỉ FPS layout (fixed). */
+inline constexpr uint64_t kFpsLayoutMask = bit(kFps) | bit(kFt);
+
+inline constexpr bool has(uint64_t mask, Field f) { return (mask & bit(f)) != 0; }
+
+inline const FieldInfo *field_by_id(std::string_view id) {
+  for (const FieldInfo &info : kFields) {
+    if (id == info.id)
+      return &info;
+  }
+  return nullptr;
+}
+
+inline const char *layout_name(int layout) {
+  if (layout == kLayoutDetail)
+    return "detail";
+  if (layout == kLayoutFps)
+    return "fps";
+  return "bar";
+}
+
+inline int parse_layout(const char *text, int fallback) {
+  if (!text)
+    return fallback;
+  const std::string_view v(text);
+  if (v == "bar" || v == "0")
+    return kLayoutBar;
+  if (v == "detail" || v == "1")
+    return kLayoutDetail;
+  if (v == "fps" || v == "2")
+    return kLayoutFps;
+  return fallback;
+}
+
+/**
+ * Parse "fps,ft , cpu_temp". Unknown tokens are ignored, an empty string or
+ * "none" means no field. Returns fallback when text is null.
+ */
+inline uint64_t parse_mask(const char *text, uint64_t fallback) {
+  if (!text)
+    return fallback;
+  uint64_t mask = 0;
+  std::string_view rest(text);
+  while (!rest.empty()) {
+    const std::size_t comma = rest.find(',');
+    std::string_view tok = rest.substr(0, comma);
+    rest = (comma == std::string_view::npos) ? std::string_view{}
+                                             : rest.substr(comma + 1);
+    while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t'))
+      tok.remove_prefix(1);
+    while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t' ||
+                            tok.back() == '\r'))
+      tok.remove_suffix(1);
+    if (tok.empty() || tok == "none")
+      continue;
+    if (const FieldInfo *info = field_by_id(tok))
+      mask |= bit(info->field);
+  }
+  return mask;
+}
+
+/** Serialize in registry order; an empty mask becomes "none". */
+inline std::string serialize_mask(uint64_t mask) {
+  std::string out;
+  for (const FieldInfo &info : kFields) {
+    if (!has(mask, info.field))
+      continue;
+    if (!out.empty())
+      out += ',';
+    out += info.id;
+  }
+  return out.empty() ? std::string("none") : out;
+}
+
+/** Mask of the fields the active layout draws. */
+inline uint64_t active_mask(int layout, uint64_t bar_mask, uint64_t detail_mask) {
+  if (layout == kLayoutDetail)
+    return detail_mask & kAllFieldsMask;
+  if (layout == kLayoutFps)
+    return kFpsLayoutMask;
+  return bar_mask & kAllFieldsMask;
+}
+
+inline bool mask_uses_source(uint64_t mask, Source source) {
+  for (const FieldInfo &info : kFields) {
+    if (has(mask, info.field) && info.source == source)
+      return true;
+  }
+  return false;
+}
+
+/** The FPS samplers also feed TID, V-SYNC, FPS SOURCE and the frame stats. */
+inline bool mask_needs_fps(uint64_t mask) {
+  return mask_uses_source(mask, Source::Fps) ||
+         mask_uses_source(mask, Source::Frame);
+}
+
+inline bool mask_needs_frame_stats(uint64_t mask) {
+  return mask_uses_source(mask, Source::Frame);
+}
+
+inline bool mask_needs_sys_stats(uint64_t mask) {
+  return mask_uses_source(mask, Source::Sys);
+}
+
+} // namespace onion::overlay_fields
+
+} // extern "C++"
+#endif

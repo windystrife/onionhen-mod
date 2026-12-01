@@ -350,8 +350,62 @@ void generate_payload_config_xml(std::string& xml_buffer,
   }
 }
 
+/* OnionHEN Mod: one toggle per overlay field, grouped by colour group. */
+static bool overlay_fields_model(ps5ui::Node &model, bool bar) {
+  namespace of = onion::overlay_fields;
+  static constexpr const char *kGroupKeys[of::kGroupCount] = {
+      "overlay.fgroup.perf", "overlay.fgroup.cpu", "overlay.fgroup.gpu",
+      "overlay.fgroup.mem",  "overlay.fgroup.pwr", "overlay.fgroup.net",
+      "overlay.fgroup.sys"};
+  static constexpr const char *kGroupIds[of::kGroupCount] = {
+      "perf", "cpu", "gpu", "mem", "pwr", "net", "sys"};
+
+  const onion::Settings cfg = shellui_settings();
+  const uint64_t mask = bar ? cfg.overlay_bar_fields : cfg.overlay_detail_fields;
+  const char *prefix = bar ? "id_om_b_" : "id_om_d_";
+  ps5ui::Page page(bar ? "id_overlay_fields_bar" : "id_overlay_fields_detail",
+                   toolbox_i18n::tr(bar ? "overlay.fields.bar"
+                                        : "overlay.fields.detail"));
+  page.label(std::string(prefix) + "note",
+             toolbox_i18n::tr("overlay.fields.note"));
+  for (int g = 0; g < of::kGroupCount; ++g) {
+    bool header = false;
+    for (const of::FieldInfo &info : of::kFields) {
+      if (static_cast<int>(info.group) != g)
+        continue;
+      if (!header) {
+        page.label(std::string(prefix) + "hdr_" + kGroupIds[g],
+                   toolbox_i18n::tr(kGroupKeys[g]), ps5ui::Style::Left);
+        header = true;
+      }
+      const std::string key = std::string("overlay.field.") + info.id;
+      page.toggle(std::string(prefix) + info.id, toolbox_i18n::tr(key.c_str()),
+                  of::has(mask, info.field),
+                  std::string(bar ? info.bar_label : info.detail_label));
+    }
+  }
+  model = page.root();
+  return true;
+}
+
+static bool overlay_bar_fields_model(ps5ui::Node &model) {
+  return overlay_fields_model(model, true);
+}
+
+static bool overlay_detail_fields_model(ps5ui::Node &model) {
+  return overlay_fields_model(model, false);
+}
+
 void generate_overlay_metric_xml(std::string& xml_buffer,
                                  const std::string& metric_id) {
+  if (metric_id == "bar" || metric_id == "detail") {
+    const bool bar = metric_id == "bar";
+    ps5ui::Node model;
+    overlay_fields_model(model, bar);
+    xml_buffer = onion::shellui::settings::publish(
+        model, bar ? overlay_bar_fields_model : overlay_detail_fields_model);
+    return;
+  }
   const auto *row = onion::overlay::metric_ui_by_name(metric_id);
   if (!row) {
     ps5ui::Page page("id_overlay_metric", toolbox_i18n::tr("overlay.group"));
@@ -392,22 +446,24 @@ static bool overlay_metrics_model(ps5ui::Node &model) {
       "/user/data/OnionHEN/assets/icon_xml_overlay.png";
   const onion::Settings cfg = shellui_settings();
   ps5ui::Page page("id_overlay_metrics", toolbox_i18n::tr("overlay.items"));
-  auto order = cfg.overlay_order;
-  onion::overlay_normalize_order(order);
-  for (int metric : order) {
-    const auto *row = onion::overlay::metric_ui_by_metric(metric);
-    if (!row)
-      continue;
-    const int pos = onion::overlay_metric_position(cfg.overlay_order, metric);
-    const bool on = onion::overlay::metric_toggle_on(cfg, metric);
-    page.link(std::string("id_overlay_item_") + row->name,
-              toolbox_i18n::tr(row->title_key),
-              toolbox::overlay_metric_xml(row->name),
-              toolbox_i18n::format(on ? "overlay.item.status_on_fmt"
-                                      : "overlay.item.status_off_fmt",
-                                   pos),
-              kIcon);
-  }
+  /* OnionHEN Mod: the six stock metric pages are replaced by one field page
+   * per overlay style. */
+  auto count = [](uint64_t mask) {
+    int n = 0;
+    for (const auto &info : onion::overlay_fields::kFields)
+      n += onion::overlay_fields::has(mask, info.field) ? 1 : 0;
+    return n;
+  };
+  page.link("id_overlay_item_bar", toolbox_i18n::tr("overlay.fields.bar"),
+            toolbox::overlay_metric_xml("bar"),
+            toolbox_i18n::format("overlay.fields.count_fmt",
+                                 count(cfg.overlay_bar_fields)),
+            kIcon)
+      .link("id_overlay_item_detail", toolbox_i18n::tr("overlay.fields.detail"),
+            toolbox::overlay_metric_xml("detail"),
+            toolbox_i18n::format("overlay.fields.count_fmt",
+                                 count(cfg.overlay_detail_fields)),
+            kIcon);
   model = page.root();
   return true;
 }
@@ -883,6 +939,17 @@ void append_toolbox_display_group(ps5ui::Group& g) {
          o.toggle("id_overlay_enabled", toolbox_i18n::tr("overlay.enabled"),
                   toolbox_on("id_overlay_enabled"), std::nullopt,
                   toolbox_i18n::tr("overlay.enabled.desc"))
+             .list("id_overlay_layout", toolbox_i18n::tr("overlay.layout"),
+                   [](ps5ui::ListBuilder& L) {
+                     L.item("id_overlay_layout_bar",
+                            toolbox_i18n::tr("overlay.layout.bar"), "0")
+                         .item("id_overlay_layout_detail",
+                               toolbox_i18n::tr("overlay.layout.detail"), "1")
+                         .item("id_overlay_layout_fps",
+                               toolbox_i18n::tr("overlay.layout.fps"), "2");
+                   },
+                   toolbox_i18n::tr("overlay.layout.sub"),
+                   toolbox_val("id_overlay_layout"))
              .toggle("id_overlay_background",
                      toolbox_i18n::tr("overlay.background"),
                      toolbox_on("id_overlay_background"), std::nullopt,

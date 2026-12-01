@@ -28,6 +28,14 @@ extern "C" int sceKernelGetProcessName(int pid, char *name);
 
 namespace {
 
+/* OnionHEN Mod: sample whenever a visible overlay field needs FPS data. */
+bool overlay_wants_fps(const onion::Settings &cfg) {
+  if (!cfg.overlay_enabled)
+    return false;
+  return onion::overlay_fields::mask_needs_fps(onion::overlay_fields::active_mask(
+      cfg.overlay_layout, cfg.overlay_bar_fields, cfg.overlay_detail_fields));
+}
+
 constexpr useconds_t kSampleUs = 33333;
 constexpr unsigned kIdleSleepSec = 1;
 constexpr unsigned kPidRefreshSec = 1;
@@ -368,7 +376,7 @@ void *vsync_fps_sampler_thread(void *args) noexcept {
 
   while (!g_stack_shutting_down.load(std::memory_order_acquire)) {
     const onion::Settings cfg = g_settings.snapshot();
-    const bool enabled = cfg.overlay_enabled && cfg.overlay_fps;
+    const bool enabled = overlay_wants_fps(cfg);
     if (last_enabled != static_cast<int>(enabled)) {
       LOG_TRACE("fps-diag: vsync config overlay=%d fps=%d enabled=%d",
                cfg.overlay_enabled ? 1 : 0, cfg.overlay_fps ? 1 : 0,
@@ -503,7 +511,7 @@ void *fps_sampler_thread(void *args) noexcept {
       last_cfg_check = now_wall;
     }
     const onion::Settings cfg = g_settings.snapshot();
-    const bool enabled = cfg.overlay_enabled && cfg.overlay_fps;
+    const bool enabled = overlay_wants_fps(cfg);
     if (last_enabled != static_cast<int>(enabled)) {
       LOG_DEBUG("fps-diag: render config overlay=%d fps=%d enabled=%d",
                cfg.overlay_enabled ? 1 : 0, cfg.overlay_fps ? 1 : 0,
@@ -768,6 +776,8 @@ void *fps_sampler_thread(void *args) noexcept {
     sample.valid = hout.valid ? 1 : 0;
     sample.source = hout.source;
     sample.fps = hout.valid ? hout.fps : 0.f;
+    sample.vsync_valid = have_vsync ? 1 : 0;
+    sample.vsync_fps = have_vsync ? vsync_fps : 0.f;
     sample.unix_ns = onion_fps_realtime_ns();
     std::strncpy(sample.title_id, tid.c_str(), sizeof(sample.title_id) - 1);
     onion::fps::publish(sample);

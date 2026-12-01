@@ -1,0 +1,212 @@
+/* Copyright (C) 2026 OnionHEN Mod contributors — GPL-3.0-or-later.
+ *
+ * Seqlock records for the OnionHEN Mod overlay, published by the daemon and
+ * read by ShellUI (same model as onion/fps_sample.h: ShellUI never issues an
+ * ioctl or a privileged syscall for these values).
+ *
+ *   frame_stats  per-flip frame-time statistics (frametime, lows, percentiles)
+ *   sys_stats    1 Hz system / game / power values
+ */
+#pragma once
+
+#include <onion/system_tmp.h>
+
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ONION_SYSTEM_TMP_FRAME_STATS ONION_SYSTEM_TMP_ROOT "/frame_stats"
+#define ONION_SYSTEM_TMP_SYS_STATS ONION_SYSTEM_TMP_ROOT "/sys_stats"
+
+#define ONION_FRAME_STATS_MAGIC 0x4F465254u /* 'OFRT' */
+#define ONION_FRAME_STATS_BYTES 128
+#define ONION_FRAME_STATS_STALE_NS 2000000000ull /* 2 s */
+
+#define ONION_SYS_STATS_MAGIC 0x4F535953u /* 'OSYS' */
+#define ONION_SYS_STATS_BYTES 256
+#define ONION_SYS_STATS_STALE_NS 4000000000ull /* 4 s */
+
+struct OnionFrameStats {
+  uint32_t magic;
+  uint32_t seq;
+  uint8_t valid;
+  uint8_t pad0[3];
+  uint32_t samples; /* frame intervals in the statistics window */
+  uint64_t unix_ns;
+  float ft_ms;      /* mean frame time over the last ~0.5 s */
+  float fps_max;    /* fastest 0.5 s window since the title started */
+  float low1_fps;   /* 1 % low over the window */
+  float low01_fps;  /* 0.1 % low over the window */
+  float p50_ms;
+  float p95_ms;
+  float p99_ms;
+  uint32_t stutter; /* frames > 2x median since the title started */
+  char title_id[16];
+  uint8_t reserved[56];
+};
+
+/* OnionSysStats.valid_bits */
+enum OnionSysStatsBit {
+  ONION_SYS_PWR = 1u << 0,
+  ONION_SYS_PTIME = 1u << 1,
+  ONION_SYS_BOOTS = 1u << 2,
+  ONION_SYS_PWRCAUSE = 1u << 3,
+  ONION_SYS_GAME_PROC = 1u << 4, /* game_rss_bytes / game_threads */
+  ONION_SYS_PROC_COUNT = 1u << 5,
+  ONION_SYS_NET = 1u << 6,
+  ONION_SYS_RES = 1u << 7,
+  ONION_SYS_RES_HZ = 1u << 8,
+  ONION_SYS_FW = 1u << 9,
+  ONION_SYS_SDK = 1u << 10,
+  ONION_SYS_APPVER = 1u << 11,
+  ONION_SYS_MODEL = 1u << 12,
+  ONION_SYS_MODEL_NAME = 1u << 13,
+  ONION_SYS_UPTIME = 1u << 14,
+  ONION_SYS_KSTUFF = 1u << 15,
+  ONION_SYS_USER = 1u << 16,
+  ONION_SYS_RENDER = 1u << 17, /* render_w / render_h (internal 3D res) */
+};
+
+struct OnionSysStats {
+  uint32_t magic;
+  uint32_t seq;
+  uint32_t valid_bits;
+  int32_t game_pid;
+  uint64_t unix_ns;
+  float pwr_w;             /* sceKernelGetSocPowerConsumption, PHU heuristic */
+  uint32_t power_hours;    /* sceKernelIccGetPowerOperatingTime / 3600 */
+  uint32_t boots;          /* sceKernelIccGetPowerNumberOfBootShutdown */
+  uint32_t pwr_cause;      /* sceKernelIccGetPowerUpCause, raw */
+  uint64_t game_rss_bytes;
+  uint32_t game_threads;
+  uint32_t proc_count;
+  float net_rx_kbs;        /* all non-loopback AF_LINK interfaces, KiB/s */
+  float net_tx_kbs;
+  uint16_t out_w;          /* video-out mode (sceVideoOutGetResolutionStatus) */
+  uint16_t out_h;
+  float out_hz;
+  uint32_t fw_version;     /* Prospero SW version: 0xMMmm.... */
+  uint32_t game_sdk;       /* game SDK version: 0xMMmm.... */
+  uint32_t model_shape;    /* sceKernelGetBasicProductShape, raw */
+  int32_t user_id;         /* foreground user */
+  uint64_t uptime_s;
+  uint8_t kstuff;          /* 1 loaded, 0 not loaded */
+  uint8_t pad2[7];
+  char title_id[16];
+  char app_ver[16];
+  char model_name[16];
+  uint16_t render_w;       /* internal 3D render mode, before upscale (PM4 vote) */
+  uint16_t render_h;
+  uint8_t reserved[100];
+};
+
+static inline uint64_t onion_stats_realtime_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+    return 0;
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Generic seqlock copy: the record starts with {magic, seq}. */
+static inline int onion_stats_seqlock_load(const volatile void *src, void *dst,
+                                           size_t bytes) {
+  if (!src || !dst)
+    return -1;
+  const volatile uint32_t *seq = (const volatile uint32_t *)src + 1;
+  for (int i = 0; i < 8; ++i) {
+    const uint32_t s1 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
+    if (s1 & 1u)
+      continue;
+    memcpy(dst, (const void *)src, bytes);
+    const uint32_t s2 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
+    if (s1 == s2 && (s2 & 1u) == 0)
+      return 0;
+  }
+  return -1;
+}
+
+static inline void *onion_stats_map_ro(const char *path, size_t bytes) {
+  const int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return MAP_FAILED;
+  void *p = mmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0);
+  close(fd);
+  return p;
+}
+
+/* Returns 0 with a fresh, valid record in *out; -1 otherwise. */
+static inline int onion_frame_stats_read(struct OnionFrameStats *out) {
+  static void *map;
+  if (!out)
+    return -1;
+  memset(out, 0, sizeof(*out));
+  if (map == NULL || map == MAP_FAILED) {
+    map = onion_stats_map_ro(ONION_SYSTEM_TMP_FRAME_STATS,
+                             ONION_FRAME_STATS_BYTES);
+    if (map == MAP_FAILED) {
+      map = NULL;
+      return -1;
+    }
+  }
+  struct OnionFrameStats local;
+  if (onion_stats_seqlock_load(map, &local, sizeof(local)) != 0)
+    return -1;
+  if (local.magic != ONION_FRAME_STATS_MAGIC || !local.valid)
+    return -1;
+  const uint64_t now = onion_stats_realtime_ns();
+  if (local.unix_ns == 0 || now < local.unix_ns ||
+      now - local.unix_ns > ONION_FRAME_STATS_STALE_NS)
+    return -1;
+  *out = local;
+  return 0;
+}
+
+static inline int onion_sys_stats_read(struct OnionSysStats *out) {
+  static void *map;
+  if (!out)
+    return -1;
+  memset(out, 0, sizeof(*out));
+  if (map == NULL || map == MAP_FAILED) {
+    map = onion_stats_map_ro(ONION_SYSTEM_TMP_SYS_STATS, ONION_SYS_STATS_BYTES);
+    if (map == MAP_FAILED) {
+      map = NULL;
+      return -1;
+    }
+  }
+  struct OnionSysStats local;
+  if (onion_stats_seqlock_load(map, &local, sizeof(local)) != 0)
+    return -1;
+  if (local.magic != ONION_SYS_STATS_MAGIC || local.valid_bits == 0)
+    return -1;
+  const uint64_t now = onion_stats_realtime_ns();
+  if (local.unix_ns == 0 || now < local.unix_ns ||
+      now - local.unix_ns > ONION_SYS_STATS_STALE_NS)
+    return -1;
+  *out = local;
+  return 0;
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#ifdef __cplusplus
+static_assert(sizeof(OnionFrameStats) == ONION_FRAME_STATS_BYTES,
+              "OnionFrameStats must stay 128 bytes");
+static_assert(offsetof(OnionFrameStats, unix_ns) == 16,
+              "unix_ns must be 8-byte aligned");
+static_assert(sizeof(OnionSysStats) == ONION_SYS_STATS_BYTES,
+              "OnionSysStats must stay 256 bytes");
+static_assert(offsetof(OnionSysStats, game_rss_bytes) % 8 == 0,
+              "game_rss_bytes must be 8-byte aligned");
+static_assert(offsetof(OnionSysStats, uptime_s) % 8 == 0,
+              "uptime_s must be 8-byte aligned");
+#endif
