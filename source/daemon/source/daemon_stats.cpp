@@ -153,12 +153,42 @@ private:
 
 /* ---- sys stats sources -------------------------------------------------- */
 
+/* The PS5 kernel's kinfo_proc is larger than the SDK struct, so a fixed-size
+ * buffer fails with ENOMEM (12-02 log: THREADS/RSS always empty). Size the
+ * buffer from the kernel first, as onion_proc_generation does, and keep the
+ * SDK-sized prefix. */
 bool read_kinfo_pid(pid_t pid, struct kinfo_proc *out) {
+  static bool logged = false;
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
-  size_t len = sizeof(*out);
   std::memset(out, 0, sizeof(*out));
-  if (sysctl(mib, 4, out, &len, nullptr, 0) != 0 || len < sizeof(int))
+  size_t need = 0;
+  if (sysctl(mib, 4, nullptr, &need, nullptr, 0) != 0 || need < sizeof(int)) {
+    if (!logged) {
+      logged = true;
+      LOG_INFO("overlay-stats: kinfo size query failed pid=%d errno=%d need=%zu",
+               static_cast<int>(pid), errno, need);
+    }
     return false;
+  }
+  std::vector<uint8_t> buf(need + 1024);
+  size_t len = buf.size();
+  if (sysctl(mib, 4, buf.data(), &len, nullptr, 0) != 0 || len < sizeof(int)) {
+    if (!logged) {
+      logged = true;
+      LOG_INFO("overlay-stats: kinfo read failed pid=%d errno=%d need=%zu",
+               static_cast<int>(pid), errno, need);
+    }
+    return false;
+  }
+  std::memcpy(out, buf.data(), len < sizeof(*out) ? len : sizeof(*out));
+  if (!logged) {
+    logged = true;
+    LOG_INFO("overlay-stats: kinfo pid=%d len=%zu sdk=%zu structsize=%d "
+             "ki_pid=%d threads=%d rss_pages=%ld",
+             static_cast<int>(pid), len, sizeof(*out), out->ki_structsize,
+             static_cast<int>(out->ki_pid), static_cast<int>(out->ki_numthreads),
+             static_cast<long>(out->ki_rssize));
+  }
   return out->ki_pid == pid;
 }
 

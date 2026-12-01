@@ -13,14 +13,18 @@
  *    (its global +0x10) and carves two command rings out of it: ring 0 at
  *    +0x8000 and ring 1 at +0x21000, 0x19000 bytes each (layout table at
  *    .rodata 0x101c0; ring structs {ptr, size, ...} at .bss 0x22a70 / 0x22a98).
- *  - Each submit (sceAgcDriverSubmitDcb → SubmitCommandBuffer) turns the DCB
- *    descriptor {va, size_dw} into an INDIRECT_BUFFER packet
- *    {0xC0023F00, va_lo, va_hi16, size20} for the kernel, which places it in
- *    those rings for the command processor.
- * So the probe snapshots both rings each second, takes the INDIRECT_BUFFER
- * packets written since the previous snapshot (newest work), and walks the DCBs
- * they point at with pm4_scan. The fixed-VA ring 0xFE03B72EC that the FPS path
- * reads only holds per-submit counters, not DCB addresses (12-02 log).
+ *  - Each submit (sceAgcDriverSubmitDcb → SubmitCommandBuffer → default
+ *    backend 0x10a0 → 0x13e0 for graphics) turns the DCB descriptor
+ *    {va, size_dw} into an INDIRECT_BUFFER packet {0xC0023F00, va_lo, va_hi16,
+ *    size20} built on the stack and handed to the kernel by ioctl 0xC0108102.
+ *    12-02b hardware log: no IB packet anywhere in the 4 MiB fixed window; the
+ *    +0x8000 / +0x21000 areas are register-shadow memory that the preamble at
+ *    +0x800 loads with LOAD_CONFIG_REG / LOAD_UCONFIG_REG. Only compute queues
+ *    (ids 0x20..0x57) keep user-memory rings.
+ * So graphics DCB addresses are not readable from user memory. The ring scan
+ * below stays as a cheap check; the discovery dumps look for render-extent
+ * state in the window. The fixed-VA ring 0xFE03B72EC that the FPS path reads
+ * only holds per-submit counters, not DCB addresses (12-02 log).
  *
  * Until it picks a mode, the probe logs ring statistics, the driver's own ring
  * structs, a survey of the fixed-VA block and the PM4 opcode histogram
@@ -36,8 +40,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
+#include <unistd.h>
 #include <vector>
 
 namespace onion::daemon::render_res {
@@ -74,6 +81,15 @@ constexpr uint64_t kNsPerSec = 1000000000ull;
 constexpr uint64_t kDiagFirstNs = 15ull * kNsPerSec; /* let the title boot */
 constexpr uint64_t kDiagGapNs = 20ull * kNsPerSec;
 
+/* Discovery dumps (12-02b): graphics IBs never touch user memory (they go to
+ * the kernel by ioctl 0xC0108102), and the "rings" at +0x8000/+0x21000 are the
+ * register-shadow areas the preamble at +0x800 LOADs from. Dump the window in
+ * gameplay and look for state that encodes the render extent. */
+constexpr uint64_t kDumpFirstNs = 90ull * kNsPerSec;
+constexpr uint64_t kDumpGapNs = 60ull * kNsPerSec;
+constexpr int kDumpMax = 2;
+constexpr uint32_t kHitLogMax = 24;
+
 struct RingSnap {
   uint64_t va = 0;
   uint32_t bytes = 0;
@@ -98,6 +114,7 @@ struct State {
   int pick_logs = 0;
   uint16_t last_w = 0, last_h = 0;
   bool drv_logged = false;
+  int dumps = 0;
   uint64_t drv_base = 0;
   uint64_t drv_next_try_ns = 0;
   RingSnap ring[2];
@@ -324,6 +341,93 @@ void log_survey(const DmapReader &rdr) {
            blocks_mapped, pages_total, listed);
 }
 
+/* w:h within 2 % of 16:9. */
+bool ratio_16x9(uint32_t w, uint32_t h) {
+  const int64_t a = static_cast<int64_t>(w) * 9;
+  const int64_t b = static_cast<int64_t>(h) * 16;
+  const int64_t d = a > b ? a - b : b - a;
+  return d * 50 <= b;
+}
+
+float as_f32(uint32_t v) {
+  float f;
+  std::memcpy(&f, &v, sizeof(f));
+  return f;
+}
+
+/* Writes the fixed-VA window to /data/OnionHEN/rdump-<idx>.bin (unmapped pages
+ * zero-filled) and logs dwords that look like a screen-scissor BR (h<<16 | w)
+ * or a viewport XSCALE/YSCALE pair (w/2 at +0, ±h/2 at +8) of a 16:9 extent. */
+void dump_window(const DmapReader &rdr, int idx) {
+  char path[64];
+  std::snprintf(path, sizeof(path), "/data/OnionHEN/rdump-%d.bin", idx);
+  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  std::vector<uint32_t> blk(kSurveyBlock / 4u);
+  const uint32_t n = static_cast<uint32_t>(blk.size());
+  uint32_t pages = 0, sc_hits = 0, vp_hits = 0, sc_logged = 0, vp_logged = 0;
+  bool write_ok = fd >= 0;
+  for (uint32_t off = 0; off < kSurveyBytes; off += kSurveyBlock) {
+    const uint32_t ok = read_pages(rdr, kSurveyVa + off, kSurveyBlock, blk.data());
+    pages += ok;
+    if (write_ok) {
+      const auto *p = reinterpret_cast<const uint8_t *>(blk.data());
+      size_t left = kSurveyBlock;
+      while (left > 0) {
+        const ssize_t w = write(fd, p, left);
+        if (w <= 0) {
+          write_ok = false;
+          break;
+        }
+        p += w;
+        left -= static_cast<size_t>(w);
+      }
+    }
+    if (ok == 0)
+      continue;
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint32_t v = blk[i];
+      if (v == 0)
+        continue;
+      const uint64_t va = kSurveyVa + off + i * 4u;
+      const uint32_t sw = v & 0xFFFFu, sh = v >> 16;
+      if (sw >= 640 && sw <= 3840 && sh >= 360 && sh <= 2160 &&
+          ratio_16x9(sw, sh)) {
+        ++sc_hits;
+        if (sc_logged < kHitLogMax) {
+          ++sc_logged;
+          LOG_INFO("render-probe:   scissor-like 0x%llx = %08x (%ux%u)",
+                   static_cast<unsigned long long>(va), v, sw, sh);
+        }
+      }
+      if (i + 2 < n) {
+        const float fx = as_f32(v);
+        float fy = as_f32(blk[i + 2]);
+        if (fy < 0.f)
+          fy = -fy;
+        if (fx >= 320.f && fx <= 1920.f && fy >= 180.f && fy <= 1080.f) {
+          const uint32_t vw = static_cast<uint32_t>(2.f * fx + 0.5f);
+          const uint32_t vh = static_cast<uint32_t>(2.f * fy + 0.5f);
+          if (ratio_16x9(vw, vh)) {
+            ++vp_hits;
+            if (vp_logged < kHitLogMax) {
+              ++vp_logged;
+              LOG_INFO("render-probe:   viewport-like 0x%llx = %08x .. %08x "
+                       "(%ux%u)",
+                       static_cast<unsigned long long>(va), v, blk[i + 2], vw,
+                       vh);
+            }
+          }
+        }
+      }
+    }
+  }
+  if (fd >= 0)
+    close(fd);
+  LOG_INFO("render-probe: dump%d %s write=%d pages=%u scissor_like=%u "
+           "viewport_like=%u",
+           idx, path, write_ok ? 1 : 0, pages, sc_hits, vp_hits);
+}
+
 void log_hist(const pm4::ScanResult &res) {
   struct Op {
     uint32_t op, n;
@@ -401,6 +505,13 @@ bool probe(pid_t pid, uint16_t out_w, uint16_t out_h, uint16_t *rw,
       ++roots;
       pm4::scan(ib.va, std::min(ib.size, kPerRootCapDwords), cfg, res, rdr);
     }
+  }
+
+  if (g_st.dumps < kDumpMax &&
+      now >= g_st.first_ns + kDumpFirstNs +
+                 static_cast<uint64_t>(g_st.dumps) * kDumpGapNs) {
+    ++g_st.dumps;
+    dump_window(rdr, g_st.dumps);
   }
 
   uint16_t w = 0, h = 0;
