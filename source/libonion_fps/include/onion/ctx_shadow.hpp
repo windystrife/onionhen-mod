@@ -13,10 +13,18 @@
  *
  * The shadow holds the state of whichever pass was bound last, so a single
  * read sees one pass of the frame (half- and quarter-resolution passes
- * included). Window collects many reads; pick() reports the 3D scene pass:
- * the largest extent with a matching depth target, the output's aspect and no
- * larger than the output mode. An extent equal to the output counts only when
- * nothing smaller was seen (native rendering).
+ * included). Window collects many reads; pick_scene() reports the 3D scene
+ * pass: the largest extent with a bound depth target of the same size, the
+ * output's aspect and smaller than the output mode. Passes without a bound
+ * depth target (blur / bloom chains, UI) never count.
+ *
+ * Tracker adds what one window cannot (first hardware run, 1202f): in a pause
+ * menu the game draws no 3D pass, only 4K UI plus a 2560/1280/640/320 blur
+ * chain without depth, so a window-only pick jumped between those extents.
+ * Tracker holds the last scene extent while no scene pass is seen, lets a
+ * larger one in at once and a smaller one only after the held one has been
+ * gone for hold_ns. Native rendering (output-sized scene pass) is reported
+ * only for a title that never showed a smaller scene pass.
  */
 #pragma once
 
@@ -31,6 +39,7 @@ constexpr uint64_t kShadowVa = 0xFE0008000ULL;
 
 /* GFX10 context register indices (dwords from the context-register base). */
 constexpr uint32_t kRegDbDepthSizeXy = 0x007;   /* X_MAX[13:0] Y_MAX[29:16], size-1 */
+constexpr uint32_t kRegDbZInfo = 0x010;         /* FORMAT[1:0]: 0 = no depth bound */
 constexpr uint32_t kRegScreenScissorTl = 0x00C;
 constexpr uint32_t kRegScreenScissorBr = 0x00D;
 constexpr uint32_t kRegVportScissor0Tl = 0x094; /* bit 31: WINDOW_OFFSET_DISABLE */
@@ -82,8 +91,12 @@ inline Sample decode(const uint32_t *ctx, size_t n_dwords) {
   s.valid = true;
   s.w = static_cast<uint16_t>(w);
   s.h = static_cast<uint16_t>(h);
+  /* DB_DEPTH_SIZE_XY keeps the last depth target's size after the target is
+   * unbound, so a size match alone is not enough: DB_Z_INFO must name a
+   * format. */
   const uint32_t dz = ctx[kRegDbDepthSizeXy];
-  s.depth = (dz & 0x3FFFu) + 1u == w && ((dz >> 16) & 0x3FFFu) + 1u == h;
+  s.depth = (ctx[kRegDbZInfo] & 3u) != 0 && (dz & 0x3FFFu) + 1u == w &&
+            ((dz >> 16) & 0x3FFFu) + 1u == h;
   return s;
 }
 
@@ -139,53 +152,52 @@ public:
     c_[slot] = Candidate{s.w, s.h, 1u, s.depth, now_ns};
   }
 
-  /* out_w/out_h: the video-out mode (0 if unknown: no cap, 16:9 aspect). */
-  bool pick(uint16_t out_w, uint16_t out_h, uint64_t now_ns, uint16_t *w,
-            uint16_t *h) const {
-    const bool have_out = out_w != 0 && out_h != 0;
-    const uint32_t aw = have_out ? out_w : 16u;
-    const uint32_t ah = have_out ? out_h : 9u;
-    const Candidate *best_depth = nullptr, *best_any = nullptr;
-    bool native = false;
+  /* The largest live scene pass (depth-matched, output aspect, at least
+   * kMinHits) smaller than the output. out_w/out_h: the video-out mode (0 if
+   * unknown: no cap, 16:9 aspect). */
+  bool pick_scene(uint16_t out_w, uint16_t out_h, uint64_t now_ns, uint16_t *w,
+                  uint16_t *h) const {
+    const Candidate *best = nullptr;
     for (size_t i = 0; i < n_; ++i) {
       const Candidate &c = c_[i];
-      if (c.last_ns + span_ns_ < now_ns || c.hits < kMinHits)
+      if (!scene_pass(c, out_w, out_h, now_ns))
         continue;
-      if (!same_aspect(c.w, c.h, aw, ah))
-        continue;
-      if (have_out) {
-        if (c.w > out_w || c.h > out_h)
-          continue;
-        if (c.w == out_w && c.h == out_h) {
-          native = true;
-          continue;
-        }
-      }
-      auto larger = [](const Candidate *a, const Candidate &b) {
-        return a == nullptr ||
-               static_cast<uint32_t>(b.w) * b.h >
-                   static_cast<uint32_t>(a->w) * a->h;
-      };
-      if (c.depth && larger(best_depth, c))
-        best_depth = &c;
-      if (larger(best_any, c))
-        best_any = &c;
+      if (out_w != 0 && out_h != 0 && c.w >= out_w && c.h >= out_h)
+        continue; /* output-sized: see has_native() */
+      if (best == nullptr || static_cast<uint32_t>(c.w) * c.h >
+                                 static_cast<uint32_t>(best->w) * best->h)
+        best = &c;
     }
-    const Candidate *best = best_depth != nullptr ? best_depth : best_any;
-    if (best != nullptr) {
-      *w = best->w;
-      *h = best->h;
-      return true;
-    }
-    if (native) {
-      *w = out_w;
-      *h = out_h;
-      return true;
+    if (best == nullptr)
+      return false;
+    *w = best->w;
+    *h = best->h;
+    return true;
+  }
+
+  /* A live output-sized scene pass. */
+  bool has_native(uint16_t out_w, uint16_t out_h, uint64_t now_ns) const {
+    if (out_w == 0 || out_h == 0)
+      return false;
+    for (size_t i = 0; i < n_; ++i) {
+      const Candidate &c = c_[i];
+      if (c.w == out_w && c.h == out_h && scene_pass(c, out_w, out_h, now_ns))
+        return true;
     }
     return false;
   }
 
 private:
+  bool scene_pass(const Candidate &c, uint16_t out_w, uint16_t out_h,
+                  uint64_t now_ns) const {
+    if (!c.depth || c.hits < kMinHits || c.last_ns + span_ns_ < now_ns)
+      return false;
+    const bool have_out = out_w != 0 && out_h != 0;
+    if (!same_aspect(c.w, c.h, have_out ? out_w : 16u, have_out ? out_h : 9u))
+      return false;
+    return !have_out || (c.w <= out_w && c.h <= out_h);
+  }
+
   void expire(uint64_t now_ns) {
     size_t k = 0;
     for (size_t i = 0; i < n_; ++i)
@@ -197,6 +209,57 @@ private:
   uint64_t span_ns_;
   Candidate c_[kMax]{};
   size_t n_ = 0;
+};
+
+/* The value shown on the overlay: Window plus hold / hysteresis (see the top
+ * of this file). One Tracker per title process. */
+class Tracker {
+public:
+  Tracker(uint64_t span_ns, uint64_t hold_ns) : win_(span_ns), hold_ns_(hold_ns) {}
+
+  const Window &window() const { return win_; }
+  bool holding() const { return held_; }
+
+  void add(const Sample &s, uint64_t now_ns) {
+    win_.add(s, now_ns);
+    if (held_ && s.valid && s.depth && s.w == w_ && s.h == h_)
+      seen_ns_ = now_ns;
+  }
+
+  bool pick(uint16_t out_w, uint16_t out_h, uint64_t now_ns, uint16_t *w,
+            uint16_t *h) {
+    uint16_t sw = 0, sh = 0;
+    if (win_.pick_scene(out_w, out_h, now_ns, &sw, &sh)) {
+      const uint32_t area = static_cast<uint32_t>(sw) * sh;
+      const uint32_t held_area = static_cast<uint32_t>(w_) * h_;
+      const bool take = !held_ || area > held_area ||
+                        (area < held_area && seen_ns_ + hold_ns_ < now_ns);
+      if (take) {
+        held_ = true;
+        w_ = sw;
+        h_ = sh;
+        seen_ns_ = now_ns;
+      }
+    }
+    if (held_) {
+      *w = w_;
+      *h = h_;
+      return true;
+    }
+    if (win_.has_native(out_w, out_h, now_ns)) {
+      *w = out_w;
+      *h = out_h;
+      return true;
+    }
+    return false;
+  }
+
+private:
+  Window win_;
+  uint64_t hold_ns_;
+  bool held_ = false;
+  uint16_t w_ = 0, h_ = 0;
+  uint64_t seen_ns_ = 0;
 };
 
 } // namespace onion::ctx_shadow

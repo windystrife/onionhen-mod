@@ -19,7 +19,10 @@
  *    2560x1440).
  *
  * The shadow holds the last pass bound, so each probe reads it in a short
- * burst spread over a few frames, and a 3 s window picks the 3D scene pass.
+ * burst spread over a few frames, a 3 s window picks the 3D scene pass (bound
+ * depth target of the same size) and the tracker holds that value through
+ * menus and short gaps (first hardware run 1202f: the window-only pick jumped
+ * between blur-chain extents in the pause menu).
  */
 #include "daemon_render_res.hpp"
 
@@ -47,12 +50,17 @@ constexpr uint64_t kNsPerSec = 1000000000ull;
 constexpr int kBurstSamples = 24;
 constexpr useconds_t kBurstGapUs = 4000;
 constexpr uint64_t kWindowNs = 3ull * kNsPerSec;
+/* A smaller scene pass replaces the shown one only after the shown one has
+ * not been seen for this long. */
+constexpr uint64_t kHoldNs = 10ull * kNsPerSec;
 
 /* Calibration log. */
 constexpr uint64_t kDiagFirstNs = 15ull * kNsPerSec; /* let the title boot */
 constexpr uint64_t kDiagGapNs = 30ull * kNsPerSec;
 constexpr int kDiagMaxLogs = 4;
-constexpr int kPickLogMax = 12;
+constexpr int kPickLogMax = 24;
+constexpr uint64_t kSummaryGapNs = 60ull * kNsPerSec;
+constexpr int kSummaryMaxLogs = 30;
 constexpr size_t kLogCands = 6;
 
 /* libSceAgcDriver global (.bss, FW 10.40) — only logged, for other firmware. */
@@ -68,12 +76,14 @@ struct State {
   uint64_t next_diag_ns = 0;
   int diag_logs = 0;
   int pick_logs = 0;
+  uint64_t next_summary_ns = 0;
+  int summary_logs = 0;
   bool drv_logged = false;
   uint16_t last_w = 0, last_h = 0;
   uint64_t reads = 0, read_fail = 0, valid = 0, depth = 0;
   uint32_t raw[cs::kShadowDwords] = {};
   bool have_raw = false;
-  cs::Window win{kWindowNs};
+  cs::Tracker tr{kWindowNs, kHoldNs};
 };
 
 State g_st;
@@ -113,7 +123,7 @@ void log_driver(pid_t pid, onion_proc_dmap_ctx *ctx) {
 }
 
 void log_window(const char *what, uint16_t out_w, uint16_t out_h) {
-  const cs::Window &win = g_st.win;
+  const cs::Window &win = g_st.tr.window();
   char buf[256];
   size_t len = 0;
   buf[0] = '\0';
@@ -142,11 +152,11 @@ void log_raw() {
   const uint32_t *r = g_st.raw;
   const uint32_t v = cs::kRegVportXscale;
   LOG_INFO("render-probe: raw vport %08x %08x %08x %08x %08x %08x "
-           "scr %08x %08x vsc %08x %08x depth %08x",
+           "scr %08x %08x vsc %08x %08x depth %08x zinfo %08x",
            r[v], r[v + 1], r[v + 2], r[v + 3], r[v + 4], r[v + 5],
            r[cs::kRegScreenScissorTl], r[cs::kRegScreenScissorBr],
            r[cs::kRegVportScissor0Tl], r[cs::kRegVportScissor0Br],
-           r[cs::kRegDbDepthSizeXy]);
+           r[cs::kRegDbDepthSizeXy], r[cs::kRegDbZInfo]);
 }
 
 } // namespace
@@ -162,6 +172,7 @@ bool probe(pid_t pid, uint16_t out_w, uint16_t out_h, uint16_t *rw,
     g_st.pid = pid;
     g_st.first_ns = now;
     g_st.next_diag_ns = now + kDiagFirstNs;
+    g_st.next_summary_ns = now + kSummaryGapNs;
   }
 
   onion_proc_dmap_ctx ctx{};
@@ -189,7 +200,7 @@ bool probe(pid_t pid, uint16_t out_w, uint16_t out_h, uint16_t *rw,
       ++g_st.valid;
       if (s.depth)
         ++g_st.depth;
-      g_st.win.add(s, mono_ns());
+      g_st.tr.add(s, mono_ns());
     }
   } else {
     ++g_st.read_fail;
@@ -197,7 +208,7 @@ bool probe(pid_t pid, uint16_t out_w, uint16_t out_h, uint16_t *rw,
   now = mono_ns();
 
   uint16_t w = 0, h = 0;
-  const bool picked = g_st.win.pick(out_w, out_h, now, &w, &h);
+  const bool picked = g_st.tr.pick(out_w, out_h, now, &w, &h);
 
   if (!picked && g_st.diag_logs < kDiagMaxLogs && now >= g_st.next_diag_ns) {
     ++g_st.diag_logs;
@@ -209,11 +220,23 @@ bool probe(pid_t pid, uint16_t out_w, uint16_t out_h, uint16_t *rw,
       log_driver(pid, &ctx);
     }
   }
-  if (picked && (w != g_st.last_w || h != g_st.last_h) &&
-      g_st.pick_logs < kPickLogMax) {
-    ++g_st.pick_logs;
-    char what[32];
-    std::snprintf(what, sizeof(what), "pick %ux%u", w, h);
+  /* Every change of the shown value, plus a steady-state line each minute. */
+  const bool changed = picked && (w != g_st.last_w || h != g_st.last_h);
+  const bool summary = !changed && g_st.summary_logs < kSummaryMaxLogs &&
+                       now >= g_st.next_summary_ns;
+  if ((changed && g_st.pick_logs < kPickLogMax) || summary) {
+    if (changed)
+      ++g_st.pick_logs;
+    else
+      ++g_st.summary_logs;
+    g_st.next_summary_ns = now + kSummaryGapNs;
+    char what[48];
+    if (picked)
+      std::snprintf(what, sizeof(what), "%s %ux%u%s",
+                    changed ? "pick" : "steady", w, h,
+                    g_st.tr.holding() ? "" : " native");
+    else
+      std::snprintf(what, sizeof(what), "steady none");
     log_window(what, out_w, out_h);
   }
 

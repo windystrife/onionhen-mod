@@ -813,8 +813,8 @@ void *sys_stats_thread(void *args) noexcept {
       }
     }
 
-    /* Internal 3D render mode: probed live (dynamic resolution) from the DCB
-     * command stream while a title runs. */
+    /* Internal 3D render mode: probed live from the GPU context-register
+     * shadow while a title runs (daemon_render_res.cpp). */
     if (want_render && title.pid > 0) {
       uint16_t render_w = 0, render_h = 0;
       const uint16_t out_w = vo.valid ? vo.w : 0;
