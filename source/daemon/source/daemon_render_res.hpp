@@ -11,13 +11,14 @@ namespace onion::daemon::render_res {
 
 /**
  * Read-only estimate of the title's internal 3D render extent (before upscale),
- * recovered from the viewport-scale / screen-scissor registers in the DCB
- * command stream it submits. `out_w`/`out_h` is the video-out mode (0 if
- * unknown) and only steers the aspect filter.
+ * recovered from the GPU context-register shadow libSceAgcDriver keeps in the
+ * game's user memory (viewport, scissor and depth-target size; see
+ * onion/ctx_shadow.hpp). `out_w`/`out_h` is the video-out mode (0 if unknown):
+ * it sets the aspect filter and caps the pick below the upscale target.
  *
- * Returns true and writes `*rw`/`*rh` when a plausible mode was found. Never
- * writes to the game process. The first successful call logs calibration data
- * ("render-probe:") so the result can be checked against hardware.
+ * Each call samples the shadow for about 100 ms. Returns true and writes
+ * `*rw`/`*rh` when a mode was picked. Never writes to the game process. Logs
+ * calibration data ("render-probe:") when the pick changes or nothing is found.
  */
 bool probe(pid_t pid, uint16_t out_w, uint16_t out_h, uint16_t *rw,
            uint16_t *rh);

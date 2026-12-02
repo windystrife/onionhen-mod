@@ -169,6 +169,7 @@ TEST_CXX_SRCS := \
   test_overlay_layout.cpp \
   test_overlay_mod.cpp \
   test_pm4_scan.cpp \
+  test_ctx_shadow.cpp \
 	test_fps_formula.cpp \
 	test_app_lifecycle.cpp \
 	test_sprx_loader.cpp \
