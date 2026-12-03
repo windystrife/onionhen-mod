@@ -1,0 +1,21 @@
+{
+  "name": "OnionHEN Mod (windystrife)",
+  "icons_url": "icons.json",
+  "payloads": [
+    {
+      "id": "onionhen-mod",
+      "name": "OnionHEN Mod",
+      "filename": "onionhen-mod-20261202d.elf",
+      "url": "https://raw.githubusercontent.com/windystrife/onionhen-mod/pldmgr/onionhen-mod-20261202d.elf",
+      "description": "OnionHEN with the PHU overlay-monitor fields: RES, internal RENDER resolution (before upscale), THREADS, RSS, PROC. / OnionHEN them cac truong overlay: RES, do phan giai RENDER noi bo (truoc upscale), THREADS, RSS, PROC.",
+      "version": "2026.12.02d",
+      "last_update": "2026-12-02",
+      "category": "Homebrew",
+      "checksum": "b1066566eb7dd16a98a97a7b9556e8295cfbb20aabd47e2a728feda51df6b1f0",
+      "author": "windystrife (OnionHEN by aydencharles)",
+      "icon_key": "onionhen-mod",
+      "details_url": "https://raw.githubusercontent.com/windystrife/onionhen-mod/pldmgr/README.md",
+      "source": "https://github.com/windystrife/onionhen-mod"
+    }
+  ]
+}
