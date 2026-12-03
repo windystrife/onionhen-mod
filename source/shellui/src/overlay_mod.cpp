@@ -299,6 +299,43 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
       return false;
     std::snprintf(buf, n, "%ux%u", s.sys.render_w, s.sys.render_h);
     return true;
+  case of::kThrCpu: {
+    /* The two busiest title threads by name: CPU ms per frame (share of a
+     * core x frame time), or % of a core while the frame time is unknown. */
+    if (!sys_has(s, ONION_SYS_THREAD_CPU) || s.sys.thr_util_bp[0] == 0)
+      return false;
+    float ft = 0.f;
+    if (s.frame_ok && s.frame.ft_ms > 0.f)
+      ft = s.frame.ft_ms;
+    else if (fps_ok)
+      ft = 1000.f / s.fps.fps;
+    size_t len = 0;
+    for (int i = 0; i < 2 && s.sys.thr_util_bp[i] != 0; ++i) {
+      char name[11];
+      std::snprintf(name, sizeof(name), "%s",
+                    s.sys.thr_name[i][0] ? s.sys.thr_name[i] : "?");
+      const float util = static_cast<float>(s.sys.thr_util_bp[i]) / 10000.f;
+      const int k =
+          ft > 0.f
+              ? std::snprintf(buf + len, n - len, "%s%s %.1f", i ? " | " : "",
+                              name, static_cast<double>(util * ft))
+              : std::snprintf(buf + len, n - len, "%s%s %.0f%%", i ? " | " : "",
+                              name, static_cast<double>(util * 100.f));
+      if (k <= 0 || static_cast<size_t>(k) >= n - len)
+        break;
+      len += static_cast<size_t>(k);
+    }
+    if (ft > 0.f && len + 2 < n)
+      std::snprintf(buf + len, n - len, "ms");
+    return len > 0;
+  }
+  case of::kGameCpu:
+    /* All title threads together, in cores busy. */
+    if (!sys_has(s, ONION_SYS_THREAD_CPU))
+      return false;
+    std::snprintf(buf, n, "%.2f cores",
+                  static_cast<double>(s.sys.thr_total_milli) / 1000.0);
+    return true;
   case of::kCpuTemp:
     if (!m.cpu_temp_ok)
       return false;

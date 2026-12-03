@@ -73,7 +73,11 @@ enum OnionSysStatsBit {
   ONION_SYS_KSTUFF = 1u << 15,
   ONION_SYS_USER = 1u << 16,
   ONION_SYS_RENDER = 1u << 17, /* render_w / render_h (internal 3D res) */
+  ONION_SYS_THREAD_CPU = 1u << 18, /* thr_* (per-thread CPU time of the title) */
 };
+
+#define ONION_SYS_THR_TOP 3
+#define ONION_SYS_THR_NAME 16
 
 struct OnionSysStats {
   uint32_t magic;
@@ -105,7 +109,14 @@ struct OnionSysStats {
   char model_name[16];
   uint16_t render_w;       /* internal 3D render mode, before upscale (PM4 vote) */
   uint16_t render_h;
-  uint8_t reserved[100];
+  /* Title threads by CPU time over the last ~1 s (onion/thread_cpu.hpp):
+   * busy time only, waits not counted. Share of one core in basis points
+   * (10000 = one core fully busy); x frame time = CPU ms per frame. */
+  uint16_t thr_util_bp[ONION_SYS_THR_TOP]; /* busiest first */
+  uint16_t thr_count;                      /* threads measured */
+  uint32_t thr_total_milli;                /* all title threads, cores x 1000 */
+  char thr_name[ONION_SYS_THR_TOP][ONION_SYS_THR_NAME]; /* NUL-terminated */
+  uint8_t reserved[40];
 };
 
 static inline uint64_t onion_stats_realtime_ns(void) {

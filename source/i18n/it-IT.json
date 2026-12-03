@@ -184,6 +184,8 @@
         "overlay.field.fpssrc": "FPS source",
         "overlay.field.res": "Output resolution",
         "overlay.field.render": "Internal render resolution",
+        "overlay.field.thr_cpu": "Thread del gioco più carichi (ms CPU per frame)",
+        "overlay.field.game_cpu": "Carico CPU del gioco (core occupati)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

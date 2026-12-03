@@ -1187,7 +1187,8 @@ std::string settings_serialize(const Settings &in) {
        "fpsmax, p50, p95, p99, stutter, vsync, fpssrc, res, cpu_temp, "
        "cpu_usage, cpu_all, gpu_temp, vram, ram, "
        "rss, threads, proc, pwr, fan, fan_thr, ptime, boots, pwrcause, ip, "
-       "net, tid, appver, sdk, fw, model, uptime, kstuff, user\n";
+       "net, tid, appver, sdk, fw, model, uptime, kstuff, user, render, "
+       "thr_cpu, game_cpu\n";
   b += "bar_fields=" + overlay_fields::serialize_mask(in.overlay_bar_fields) +
        "\n";
   b += "detail_fields=" +

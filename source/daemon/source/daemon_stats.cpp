@@ -13,6 +13,7 @@
  */
 #include "daemon_ops.hpp"
 #include "daemon_render_res.hpp"
+#include "daemon_thread_cpu.hpp"
 #include "globalconf.hpp"
 
 #include <onion/fps_dce.hpp>
@@ -826,6 +827,12 @@ void *sys_stats_thread(void *args) noexcept {
         bits |= ONION_SYS_RENDER;
       }
     }
+
+    /* Per-thread CPU time of the title (daemon_thread_cpu.cpp). */
+    if ((of::has(mask, of::kThrCpu) || of::has(mask, of::kGameCpu)) &&
+        title_running && title.pid > 0 &&
+        onion::daemon::thread_cpu::probe(title.pid, &rec))
+      bits |= ONION_SYS_THREAD_CPU;
 
     if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))
       bits |= ONION_SYS_PROC_COUNT;

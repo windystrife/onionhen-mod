@@ -184,6 +184,8 @@
         "overlay.field.fpssrc": "FPS source",
         "overlay.field.res": "Output resolution",
         "overlay.field.render": "Internal render resolution",
+        "overlay.field.thr_cpu": "最も負荷の高いゲームスレッド（1フレームあたりのCPU ms）",
+        "overlay.field.game_cpu": "ゲームのCPU負荷（使用コア数）",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

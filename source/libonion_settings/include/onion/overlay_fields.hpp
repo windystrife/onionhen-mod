@@ -74,6 +74,8 @@ enum Field : uint8_t {
   kKstuff,
   kUser,
   kRender,
+  kThrCpu,
+  kGameCpu,
   kFieldCount
 };
 static_assert(kFieldCount <= 64, "field mask is a uint64_t");
@@ -130,6 +132,10 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
   {kKstuff,   "kstuff",    "KSTUFF", "KSTUFF",       Group::Sys,  Source::Sys,     false},
   {kUser,     "user",      "USER",   "USER",         Group::Sys,  Source::Sys,     false},
   {kRender,   "render",    "RENDER", "RENDER",       Group::Perf, Source::Sys,     false},
+  /* Per-thread CPU time of the title (onion/thread_cpu.hpp): the two busiest
+   * threads by name with CPU ms per frame, and all title threads in cores. */
+  {kThrCpu,   "thr_cpu",   "THR",    "CPU THREAD",   Group::Cpu,  Source::Sys,     false},
+  {kGameCpu,  "game_cpu",  "GAME",   "GAME CPU",     Group::Cpu,  Source::Sys,     false},
 };
 // clang-format on
 
@@ -270,7 +276,8 @@ inline bool mask_needs_fps(uint64_t mask) {
 }
 
 inline bool mask_needs_frame_stats(uint64_t mask) {
-  return mask_uses_source(mask, Source::Frame);
+  /* CPU THREAD turns a thread's share of a core into ms per frame. */
+  return mask_uses_source(mask, Source::Frame) || has(mask, kThrCpu);
 }
 
 inline bool mask_needs_sys_stats(uint64_t mask) {

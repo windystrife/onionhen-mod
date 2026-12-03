@@ -184,6 +184,8 @@
         "overlay.field.fpssrc": "FPS source",
         "overlay.field.res": "Output resolution",
         "overlay.field.render": "Internal render resolution",
+        "overlay.field.thr_cpu": "最繁忙的游戏线程（每帧 CPU 毫秒）",
+        "overlay.field.game_cpu": "游戏 CPU 负载（占用核心数）",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

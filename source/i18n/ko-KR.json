@@ -184,6 +184,8 @@
         "overlay.field.fpssrc": "FPS source",
         "overlay.field.res": "Output resolution",
         "overlay.field.render": "Internal render resolution",
+        "overlay.field.thr_cpu": "가장 바쁜 게임 스레드 (프레임당 CPU ms)",
+        "overlay.field.game_cpu": "게임 CPU 부하 (사용 코어 수)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",
