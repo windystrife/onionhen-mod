@@ -76,6 +76,7 @@ enum Field : uint8_t {
   kRender,
   kThrCpu,
   kGameCpu,
+  kDraws,
   kFieldCount
 };
 static_assert(kFieldCount <= 64, "field mask is a uint64_t");
@@ -136,6 +137,9 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
    * threads by name with CPU ms per frame, and all title threads in cores. */
   {kThrCpu,   "thr_cpu",   "THR",    "CPU THREAD",   Group::Cpu,  Source::Sys,     false},
   {kGameCpu,  "game_cpu",  "GAME",   "GAME CPU",     Group::Cpu,  Source::Sys,     false},
+  /* Draw calls per frame, counted in the title by the onion_drawstat plugin
+   * (plugins/drawstat) and divided by flips in daemon_draw_stat.cpp. */
+  {kDraws,    "draws",     "DRAW",   "DRAWS",        Group::Gpu,  Source::Sys,     false},
 };
 // clang-format on
 

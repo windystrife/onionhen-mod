@@ -186,6 +186,7 @@
         "overlay.field.render": "Internal render resolution",
         "overlay.field.thr_cpu": "Drukste gamethreads (CPU-ms per frame)",
         "overlay.field.game_cpu": "CPU-belasting van de game (bezette kernen)",
+        "overlay.field.draws": "Draw calls per frame",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

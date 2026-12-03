@@ -30,6 +30,21 @@ set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
 
 target_sources(${PROJECT_NAME} PRIVATE ${SrcFiles} "${ONIONHEN_COMMON_DIR}/elfldr_remote.c" "${PROJECT_ROOT}/libonion_detour/source/x64_relocator.cpp")
 onion_target_debug_define(${PROJECT_NAME})
+
+# The draw-counter plugin (plugins/drawstat) is embedded here so the DRAWS
+# field needs nothing else loaded: the daemon writes it out and loads it into
+# the title on demand. Optional — build it with `make -C plugins/drawstat`
+# and reconfigure; without it the field reports that it is not embedded.
+set(_drawstat_prx "${PROJECT_ROOT}/../plugins/drawstat/build/onion_drawstat.prx")
+if(EXISTS "${_drawstat_prx}")
+	target_compile_definitions(${PROJECT_NAME} PRIVATE
+		ONION_DRAWSTAT_PRX=\"${_drawstat_prx}\")
+	set_property(SOURCE "${D_SRC}/daemon_draw_stat.cpp" APPEND PROPERTY
+		OBJECT_DEPENDS "${_drawstat_prx}")
+	message(STATUS "daemon: embedding ${_drawstat_prx}")
+else()
+	message(STATUS "daemon: plugins/drawstat is not built; DRAWS will be inert")
+endif()
 target_include_directories(${PROJECT_NAME} PRIVATE
 	"${D_CWD}/include"
 	"${ONIONHEN_THIRD_PARTY_DIR}/cjson"

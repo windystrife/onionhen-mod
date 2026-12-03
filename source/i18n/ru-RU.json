@@ -186,6 +186,7 @@
         "overlay.field.render": "Internal render resolution",
         "overlay.field.thr_cpu": "Самые загруженные потоки игры (мс CPU на кадр)",
         "overlay.field.game_cpu": "Нагрузка игры на CPU (занятые ядра)",
+        "overlay.field.draws": "Вызовы отрисовки на кадр",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

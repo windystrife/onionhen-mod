@@ -52,6 +52,7 @@ extern "C" int test_overlay_mod_suite(void);
 extern "C" int test_pm4_scan_suite(void);
 extern "C" int test_ctx_shadow_suite(void);
 extern "C" int test_thread_cpu_suite(void);
+extern "C" int test_draw_count_suite(void);
 extern "C" int test_fps_formula_suite(void);
 extern "C" int test_app_lifecycle_suite(void);
 extern "C" int test_sprx_loader_suite(void);
@@ -120,6 +121,7 @@ int main() {
   failures += test_pm4_scan_suite();
   failures += test_ctx_shadow_suite();
   failures += test_thread_cpu_suite();
+  failures += test_draw_count_suite();
   failures += test_fps_formula_suite();
   failures += test_app_lifecycle_suite();
   failures += test_sprx_loader_suite();

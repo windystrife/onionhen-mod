@@ -50,7 +50,13 @@ inline constexpr uint32_t kOpSetContextReg = 0x69;
 inline constexpr uint32_t kOpIndirectBuffer = 0x3F;
 inline constexpr uint32_t kOpIndirectBufferConst = 0x33;
 
-/* Draw-initiator opcodes (any one of these consumes the current state). */
+/* Draw-initiator opcodes (any one of these consumes the current state).
+ *
+ * The set is the one settled on the 2026-12-03 GTA VI dumps
+ * (BAO-CAO-PERF-STATS.md §2) and shared with onion/pm4_count.h. 0x26
+ * INDEX_BASE, 0x2F NUM_INSTANCES, 0x34 STRMOUT_BUFFER_UPDATE and 0x36
+ * DRAW_PREAMBLE are state packets, not draws: an earlier version of this list
+ * mislabelled 0x2F and 0x34, which on ib4 would have added 58 phantom draws. */
 inline constexpr bool is_draw_opcode(uint32_t op) {
   switch (op) {
   case 0x24: /* DRAW_INDIRECT */
@@ -58,11 +64,11 @@ inline constexpr bool is_draw_opcode(uint32_t op) {
   case 0x27: /* DRAW_INDEX_2 */
   case 0x2C: /* DRAW_INDIRECT_MULTI */
   case 0x2D: /* DRAW_INDEX_AUTO */
-  case 0x2F: /* DRAW_INDEX_IMMD (legacy) */
   case 0x30: /* DRAW_INDEX_MULTI_AUTO */
-  case 0x34: /* DRAW_INDEX_OFFSET_1 */
   case 0x35: /* DRAW_INDEX_OFFSET_2 */
   case 0x38: /* DRAW_INDEX_INDIRECT_MULTI */
+  case 0x9C: /* DRAW_*_MULTI, count in GPU memory */
+  case 0x9D:
     return true;
   default:
     return false;

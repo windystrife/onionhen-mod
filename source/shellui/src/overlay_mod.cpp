@@ -336,6 +336,15 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
     std::snprintf(buf, n, "%.2f cores",
                   static_cast<double>(s.sys.thr_total_milli) / 1000.0);
     return true;
+  case of::kDraws:
+    /* Draw packets per frame. A tilde means some of them are multi-draw
+     * packets, whose real draw count lives in GPU memory: the figure is then a
+     * floor, so it is never shown as if it were exact. */
+    if (!sys_has(s, ONION_SYS_DRAWS))
+      return false;
+    std::snprintf(buf, n, "%s%u", s.sys.draw_multi_pct >= 5 ? "~" : "",
+                  s.sys.draw_calls);
+    return true;
   case of::kCpuTemp:
     if (!m.cpu_temp_ok)
       return false;

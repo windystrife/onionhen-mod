@@ -186,6 +186,7 @@
         "overlay.field.render": "Internal render resolution",
         "overlay.field.thr_cpu": "Hilos del juego más cargados (ms de CPU por fotograma)",
         "overlay.field.game_cpu": "Carga de CPU del juego (núcleos ocupados)",
+        "overlay.field.draws": "Llamadas de dibujo por fotograma",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

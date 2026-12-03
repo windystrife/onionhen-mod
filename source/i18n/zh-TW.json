@@ -186,6 +186,7 @@
         "overlay.field.render": "Internal render resolution",
         "overlay.field.thr_cpu": "最忙碌的遊戲執行緒（每幀 CPU 毫秒）",
         "overlay.field.game_cpu": "遊戲 CPU 負載（佔用核心數）",
+        "overlay.field.draws": "每幀繪製呼叫數",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

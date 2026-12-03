@@ -186,6 +186,7 @@
         "overlay.field.render": "Độ phân giải render nội bộ",
         "overlay.field.thr_cpu": "Thread game bận nhất (ms CPU mỗi khung)",
         "overlay.field.game_cpu": "Tải CPU của game (số nhân bận)",
+        "overlay.field.draws": "Số draw call mỗi khung",
         "overlay.field.cpu_temp": "Nhiệt độ CPU",
         "overlay.field.cpu_usage": "CPU % trung bình",
         "overlay.field.cpu_all": "CPU % từng nhân",

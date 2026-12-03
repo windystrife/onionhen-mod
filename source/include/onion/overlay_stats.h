@@ -74,6 +74,7 @@ enum OnionSysStatsBit {
   ONION_SYS_USER = 1u << 16,
   ONION_SYS_RENDER = 1u << 17, /* render_w / render_h (internal 3D res) */
   ONION_SYS_THREAD_CPU = 1u << 18, /* thr_* (per-thread CPU time of the title) */
+  ONION_SYS_DRAWS = 1u << 19,      /* draw_* (draw calls per frame) */
 };
 
 #define ONION_SYS_THR_TOP 3
@@ -116,7 +117,13 @@ struct OnionSysStats {
   uint16_t thr_count;                      /* threads measured */
   uint32_t thr_total_milli;                /* all title threads, cores x 1000 */
   char thr_name[ONION_SYS_THR_TOP][ONION_SYS_THR_NAME]; /* NUL-terminated */
-  uint8_t reserved[40];
+  /* Draw calls per frame, counted inside the title by the onion_drawstat
+   * plugin and divided by flips here (onion/draw_rate.hpp). */
+  uint32_t draw_calls;    /* draw packets per frame */
+  uint16_t draw_submits;  /* command buffers per frame */
+  uint8_t draw_multi_pct; /* share whose real count lives in GPU memory */
+  uint8_t draw_state;     /* low byte of the plugin's ONION_DRAWSTAT_* state */
+  uint8_t reserved[32];
 };
 
 static inline uint64_t onion_stats_realtime_ns(void) {

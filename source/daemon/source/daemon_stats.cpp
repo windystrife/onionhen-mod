@@ -13,6 +13,7 @@
  */
 #include "daemon_ops.hpp"
 #include "daemon_render_res.hpp"
+#include "daemon_draw_stat.hpp"
 #include "daemon_thread_cpu.hpp"
 #include "globalconf.hpp"
 
@@ -833,6 +834,13 @@ void *sys_stats_thread(void *args) noexcept {
         title_running && title.pid > 0 &&
         onion::daemon::thread_cpu::probe(title.pid, &rec))
       bits |= ONION_SYS_THREAD_CPU;
+
+    /* Draw calls per frame: counted inside the title by the
+     * onion_drawstat plugin, which this call installs and loads on
+     * demand (daemon_draw_stat.cpp). */
+    if (of::has(mask, of::kDraws) && title_running && title.pid > 0 &&
+        onion::daemon::draw_stat::probe(title.pid, title.tid, &rec))
+      bits |= ONION_SYS_DRAWS;
 
     if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))
       bits |= ONION_SYS_PROC_COUNT;
