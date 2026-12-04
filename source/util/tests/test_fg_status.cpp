@@ -210,6 +210,26 @@ int test_ups_text(void) {
   return 0;
 }
 
+/* The line the first writer (mvfg f2, 12-04) emits while FG is off. */
+int test_mvfg_f2_line(void) {
+  fs::Status st;
+  TEST_ASSERT_TRUE(parse_str("v=1 seq=57 fg=0 eng=- gens=0 base=3000 out=3000 "
+                             "hz=- ups=taa rin=2560x1440 rout=2560x1440\n",
+                             &st));
+  TEST_ASSERT_EQ_INT(0, st.fg);
+  TEST_ASSERT_EQ_INT(0, st.gens);
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(st.hz_x100));
+  OnionSysStats r;
+  std::memset(&r, 0, sizeof(r));
+  fs::fill(st, &r);
+  char buf[48];
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("OFF", buf);
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("TAA 1440p", buf);
+  return 0;
+}
+
 int test_record_layout_and_fields(void) {
   TEST_ASSERT_EQ_INT(ONION_SYS_STATS_BYTES,
                      static_cast<int>(sizeof(OnionSysStats)));
@@ -244,6 +264,7 @@ extern "C" int test_fg_status_suite(void) {
       onion_test_run("fg_status.stale_mtime", test_stale_when_mtime_is_old);
   failures += onion_test_run("fg_status.fg_text", test_fg_text);
   failures += onion_test_run("fg_status.ups_text", test_ups_text);
+  failures += onion_test_run("fg_status.mvfg_f2_line", test_mvfg_f2_line);
   failures +=
       onion_test_run("fg_status.layout", test_record_layout_and_fields);
   return failures;
