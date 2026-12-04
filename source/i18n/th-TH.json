@@ -187,6 +187,8 @@
         "overlay.field.thr_cpu": "Busiest game threads (CPU ms per frame)",
         "overlay.field.game_cpu": "Game CPU load (cores busy)",
         "overlay.field.draws": "จำนวน draw call ต่อเฟรม",
+        "overlay.field.fg": "สถานะการสร้างเฟรม (FG)",
+        "overlay.field.ups": "ตัวอัปสเกลและความละเอียด (เรนเดอร์ → เอาต์พุต)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

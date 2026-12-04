@@ -187,6 +187,8 @@
         "overlay.field.thr_cpu": "Hilos del juego más cargados (ms de CPU por fotograma)",
         "overlay.field.game_cpu": "Carga de CPU del juego (núcleos ocupados)",
         "overlay.field.draws": "Llamadas de dibujo por fotograma",
+        "overlay.field.fg": "Estado de la generación de fotogramas (FG)",
+        "overlay.field.ups": "Escalador y resolución (render → salida)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

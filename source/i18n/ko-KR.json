@@ -187,6 +187,8 @@
         "overlay.field.thr_cpu": "가장 바쁜 게임 스레드 (프레임당 CPU ms)",
         "overlay.field.game_cpu": "게임 CPU 부하 (사용 코어 수)",
         "overlay.field.draws": "프레임당 드로 콜",
+        "overlay.field.fg": "프레임 생성(FG) 상태",
+        "overlay.field.ups": "업스케일러 및 해상도(렌더 → 출력)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

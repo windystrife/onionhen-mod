@@ -77,6 +77,8 @@ enum Field : uint8_t {
   kThrCpu,
   kGameCpu,
   kDraws,
+  kFg,
+  kUps,
   kFieldCount
 };
 static_assert(kFieldCount <= 64, "field mask is a uint64_t");
@@ -140,6 +142,10 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
   /* Draw calls per frame, counted in the title by the onion_drawstat plugin
    * (plugins/drawstat) and divided by flips in daemon_draw_stat.cpp. */
   {kDraws,    "draws",     "DRAW",   "DRAWS",        Group::Gpu,  Source::Sys,     false},
+  /* Frame generation and upscaling as the FG tool in the title reports them
+   * in /data/ps5-fg-status.txt (onion/fg_status.hpp, daemon_fg_status.cpp). */
+  {kFg,       "fg",        "FG",     "FG",           Group::Perf, Source::Sys,     false},
+  {kUps,      "ups",       "UPS",    "UPSCALE",      Group::Perf, Source::Sys,     false},
 };
 // clang-format on
 
@@ -173,14 +179,17 @@ inline constexpr uint64_t kAllFieldsMask =
 
 inline constexpr uint64_t kDefaultBarMask =
     bit(kFps) | bit(kFt) | bit(kLow1) | bit(kCpuTemp) | bit(kCpuUsage) |
-    bit(kGpuTemp) | bit(kVram) | bit(kRam) | bit(kPwr) | bit(kFan);
+    bit(kGpuTemp) | bit(kVram) | bit(kRam) | bit(kPwr) | bit(kFan) |
+    /* FG costs two stat() calls a second and shows nothing unless an FG tool
+     * is writing its status file, so it is on by default. */
+    bit(kFg);
 
 inline constexpr uint64_t kDefaultDetailMask =
     bit(kFps) | bit(kFt) | bit(kLow1) | bit(kLow01) | bit(kP95) | bit(kP99) |
     bit(kStutter) | bit(kVsync) | bit(kFpsSrc) | bit(kRes) | bit(kCpuTemp) |
     bit(kCpuUsage) | bit(kGpuTemp) | bit(kVram) | bit(kRam) | bit(kRss) |
     bit(kPwr) | bit(kFan) | bit(kNet) | bit(kTid) | bit(kAppVer) | bit(kFw) |
-    bit(kUptime) | bit(kRender);
+    bit(kUptime) | bit(kRender) | bit(kFg) | bit(kUps);
 
 /** Fields of the Chỉ FPS layout (fixed). */
 inline constexpr uint64_t kFpsLayoutMask = bit(kFps) | bit(kFt);

@@ -187,6 +187,8 @@
         "overlay.field.thr_cpu": "Am stärksten ausgelastete Spiel-Threads (CPU-ms pro Frame)",
         "overlay.field.game_cpu": "CPU-Last des Spiels (belegte Kerne)",
         "overlay.field.draws": "Draw-Calls pro Frame",
+        "overlay.field.fg": "Status der Frame-Generierung (FG)",
+        "overlay.field.ups": "Upscaler und Auflösung (Render → Ausgabe)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

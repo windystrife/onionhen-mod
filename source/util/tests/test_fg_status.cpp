@@ -1,0 +1,250 @@
+/* OnionHEN Mod: FG / UPS overlay fields (onion/fg_status.hpp).
+ *
+ * Parses status lines written to the contract, checks the staleness rule on a
+ * synthetic clock and pins the text both fields show. No PS5 involved. */
+#include "test_harness.h"
+
+#include <onion/fg_status.hpp>
+#include <onion/overlay_fields.hpp>
+#include <onion/overlay_stats.h>
+
+#include <cstdint>
+#include <cstring>
+
+namespace {
+
+namespace fs = onion::fg_status;
+constexpr uint64_t kSec = 1000000000ull;
+
+bool parse_str(const char *s, fs::Status *st) {
+  return fs::parse(s, std::strlen(s), st);
+}
+
+const char *kSample = "v=1 seq=812 fg=1 eng=mvfg gens=2 base=3995 out=11985 "
+                      "hz=11988 ups=taa rin=2560x1440 rout=2560x1440\n";
+
+int test_parses_the_contract_example(void) {
+  fs::Status st;
+  TEST_ASSERT_TRUE(parse_str(kSample, &st));
+  TEST_ASSERT_EQ_INT(1, static_cast<int>(st.v));
+  TEST_ASSERT_TRUE(st.have_seq);
+  TEST_ASSERT_EQ_U64(812, st.seq);
+  TEST_ASSERT_EQ_INT(1, st.fg);
+  TEST_ASSERT_EQ_INT(fs::kEngMvfg, st.eng);
+  TEST_ASSERT_EQ_INT(2, st.gens);
+  TEST_ASSERT_EQ_INT(3995, static_cast<int>(st.base_x100));
+  TEST_ASSERT_EQ_INT(11985, static_cast<int>(st.out_x100));
+  TEST_ASSERT_EQ_INT(11988, static_cast<int>(st.hz_x100));
+  TEST_ASSERT_EQ_INT(fs::kUpsTaa, st.ups);
+  TEST_ASSERT_EQ_INT(2560, st.rin_w);
+  TEST_ASSERT_EQ_INT(1440, st.rin_h);
+  TEST_ASSERT_EQ_INT(2560, st.rout_w);
+  TEST_ASSERT_EQ_INT(1440, st.rout_h);
+  return 0;
+}
+
+int test_dash_and_unknown_keys(void) {
+  fs::Status st;
+  TEST_ASSERT_TRUE(parse_str("v=1 seq=3 fg=1 eng=- gens=- base=- out=12000 "
+                             "future=xyz ups=- rin=- rout=-",
+                             &st));
+  TEST_ASSERT_EQ_INT(fs::kEngUnknown, st.eng);
+  TEST_ASSERT_EQ_INT(-1, st.gens);
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(st.base_x100));
+  TEST_ASSERT_EQ_INT(12000, static_cast<int>(st.out_x100));
+  TEST_ASSERT_EQ_INT(fs::kUpsUnknown, st.ups);
+  TEST_ASSERT_EQ_INT(0, st.rin_w);
+  return 0;
+}
+
+int test_rejects_lines_without_fg(void) {
+  fs::Status st;
+  TEST_ASSERT_TRUE(!parse_str("", &st));
+  TEST_ASSERT_TRUE(!parse_str("v=1 seq=1 eng=mvfg", &st));
+  TEST_ASSERT_TRUE(!parse_str("v=1 seq=1 fg=-", &st));
+  TEST_ASSERT_TRUE(!parse_str("v=1 seq=1 fg=2", &st));
+  TEST_ASSERT_TRUE(!parse_str("v=0 seq=1 fg=1", &st));
+  TEST_ASSERT_TRUE(!parse_str("garbage without pairs", &st));
+  /* Only the first line counts. */
+  TEST_ASSERT_TRUE(!parse_str("v=1 seq=1\nfg=1", &st));
+  return 0;
+}
+
+int test_malformed_values_are_skipped(void) {
+  fs::Status st;
+  TEST_ASSERT_TRUE(parse_str("fg=1 seq=12a gens=99 base=-5 out=1e3 "
+                             "rin=2560x rout=x1440 hz=999999 eng=dlss "
+                             "=7 noeq",
+                             &st));
+  TEST_ASSERT_TRUE(!st.have_seq);
+  TEST_ASSERT_EQ_INT(-1, st.gens);
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(st.base_x100));
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(st.out_x100));
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(st.hz_x100));
+  TEST_ASSERT_EQ_INT(0, st.rin_w);
+  TEST_ASSERT_EQ_INT(0, st.rout_h);
+  TEST_ASSERT_EQ_INT(fs::kEngUnknown, st.eng);
+  return 0;
+}
+
+int test_crlf_and_extra_spaces(void) {
+  fs::Status st;
+  TEST_ASSERT_TRUE(parse_str("  v=1   fg=0\tseq=9 ups=FSR4 \r\n", &st));
+  TEST_ASSERT_EQ_INT(0, st.fg);
+  TEST_ASSERT_EQ_U64(9, st.seq);
+  TEST_ASSERT_EQ_INT(fs::kUpsFsr4, st.ups);
+  /* Not NUL-terminated: the length bounds the read. */
+  const char buf[] = {'f', 'g', '=', '1', 'X', 'X'};
+  TEST_ASSERT_TRUE(fs::parse(buf, 4, &st));
+  TEST_ASSERT_EQ_INT(1, st.fg);
+  return 0;
+}
+
+fs::Status with_seq(uint64_t seq) {
+  fs::Status st;
+  st.fg = 1;
+  st.have_seq = true;
+  st.seq = seq;
+  return st;
+}
+
+int test_fresh_while_seq_moves(void) {
+  fs::Freshness f;
+  uint64_t t = 100 * kSec;
+  for (uint64_t seq = 1; seq < 10; ++seq, t += kSec)
+    TEST_ASSERT_TRUE(f.on_read(t, kSec / 2, with_seq(seq)));
+  return 0;
+}
+
+int test_stale_when_seq_stops(void) {
+  fs::Freshness f;
+  const fs::Status st = with_seq(40);
+  TEST_ASSERT_TRUE(f.on_read(10 * kSec, 0, st));
+  TEST_ASSERT_TRUE(f.on_read(12 * kSec, 0, st));
+  TEST_ASSERT_TRUE(f.on_read(13 * kSec, 0, st));
+  TEST_ASSERT_TRUE(!f.on_read(13 * kSec + 1, 0, st));
+  /* The writer comes back. */
+  TEST_ASSERT_TRUE(f.on_read(20 * kSec, 0, with_seq(41)));
+  return 0;
+}
+
+int test_stale_when_mtime_is_old(void) {
+  fs::Freshness f;
+  TEST_ASSERT_TRUE(f.on_read(10 * kSec, 3 * kSec, with_seq(1)));
+  TEST_ASSERT_TRUE(!f.on_read(11 * kSec, 3 * kSec + 1, with_seq(2)));
+  /* No seq: the mtime alone decides. */
+  fs::Status noseq;
+  noseq.fg = 0;
+  TEST_ASSERT_TRUE(f.on_read(12 * kSec, kSec, noseq));
+  TEST_ASSERT_TRUE(f.on_read(60 * kSec, kSec, noseq));
+  TEST_ASSERT_TRUE(!f.on_read(61 * kSec, 10 * kSec, noseq));
+  return 0;
+}
+
+OnionSysStats rec_from(const char *line) {
+  OnionSysStats rec;
+  std::memset(&rec, 0, sizeof(rec));
+  fs::Status st;
+  if (parse_str(line, &st))
+    fs::fill(st, &rec);
+  return rec;
+}
+
+int test_fg_text(void) {
+  char buf[48];
+  OnionSysStats r = rec_from(kSample);
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("40 \xE2\x86\x92 120 (x3 MVFG)", buf);
+
+  r = rec_from("v=1 seq=1 fg=0 eng=mvfg base=6000 out=6000");
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("OFF", buf);
+
+  /* gens unknown: the multiplier comes from out / base. */
+  r = rec_from("fg=1 eng=lsfg base=3000 out=6000");
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("30 \xE2\x86\x92 60 (x2 LSFG)", buf);
+
+  r = rec_from("fg=1 out=12000");
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("120", buf);
+
+  r = rec_from("fg=1 eng=fsr3");
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("(FSR3)", buf);
+
+  r = rec_from("fg=1");
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("ON", buf);
+
+  /* A tiny buffer truncates without overrunning. */
+  char tiny[6];
+  r = rec_from(kSample);
+  fs::format_fg(r, tiny, sizeof(tiny));
+  TEST_ASSERT_TRUE(std::strlen(tiny) < sizeof(tiny));
+  return 0;
+}
+
+int test_ups_text(void) {
+  char buf[48];
+  OnionSysStats r =
+      rec_from("fg=1 ups=fsr4 rin=1920x1080 rout=2560x1440");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p", buf);
+
+  r = rec_from(kSample);
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("TAA 1440p", buf);
+
+  r = rec_from("fg=0 ups=off");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("OFF", buf);
+
+  /* Not 16:9: the full size is shown. */
+  r = rec_from("fg=1 ups=pssr rin=1600x1200 rout=3840x2160");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("PSSR 1600x1200 \xE2\x86\x92 2160p", buf);
+
+  r = rec_from("fg=1 eng=mvfg");
+  TEST_ASSERT_TRUE(!fs::format_ups(r, buf, sizeof(buf)));
+  return 0;
+}
+
+int test_record_layout_and_fields(void) {
+  TEST_ASSERT_EQ_INT(ONION_SYS_STATS_BYTES,
+                     static_cast<int>(sizeof(OnionSysStats)));
+  OnionSysStats r = rec_from("fg=1 gens=- base=70000 out=99999");
+  TEST_ASSERT_EQ_INT(fs::kGensUnknown, r.fg_gens);
+  TEST_ASSERT_EQ_INT(0xFFFF, r.fg_base_x100); /* clamped, not wrapped */
+  namespace of = onion::overlay_fields;
+  TEST_ASSERT_STREQ("fg", of::kFields[of::kFg].id);
+  TEST_ASSERT_STREQ("ups", of::kFields[of::kUps].id);
+  /* FG shows nothing without a status file, so it is on by default. */
+  TEST_ASSERT_TRUE(of::has(of::kDefaultBarMask, of::kFg));
+  TEST_ASSERT_TRUE(!of::has(of::kDefaultBarMask, of::kUps));
+  TEST_ASSERT_TRUE(of::has(of::kDefaultDetailMask, of::kFg));
+  return 0;
+}
+
+} // namespace
+
+extern "C" int test_fg_status_suite(void) {
+  int failures = 0;
+  failures += onion_test_run("fg_status.contract_example",
+                             test_parses_the_contract_example);
+  failures +=
+      onion_test_run("fg_status.dash_unknown", test_dash_and_unknown_keys);
+  failures += onion_test_run("fg_status.needs_fg", test_rejects_lines_without_fg);
+  failures += onion_test_run("fg_status.malformed",
+                             test_malformed_values_are_skipped);
+  failures += onion_test_run("fg_status.crlf_spaces", test_crlf_and_extra_spaces);
+  failures += onion_test_run("fg_status.fresh_seq", test_fresh_while_seq_moves);
+  failures += onion_test_run("fg_status.stale_seq", test_stale_when_seq_stops);
+  failures +=
+      onion_test_run("fg_status.stale_mtime", test_stale_when_mtime_is_old);
+  failures += onion_test_run("fg_status.fg_text", test_fg_text);
+  failures += onion_test_run("fg_status.ups_text", test_ups_text);
+  failures +=
+      onion_test_run("fg_status.layout", test_record_layout_and_fields);
+  return failures;
+}

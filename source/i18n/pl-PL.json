@@ -187,6 +187,8 @@
         "overlay.field.thr_cpu": "Najbardziej obciążone wątki gry (ms CPU na klatkę)",
         "overlay.field.game_cpu": "Obciążenie CPU przez grę (zajęte rdzenie)",
         "overlay.field.draws": "Wywołania rysowania na klatkę",
+        "overlay.field.fg": "Stan generowania klatek (FG)",
+        "overlay.field.ups": "Upscaler i rozdzielczość (render → wyjście)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

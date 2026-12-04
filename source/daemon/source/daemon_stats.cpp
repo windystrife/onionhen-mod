@@ -14,6 +14,7 @@
 #include "daemon_ops.hpp"
 #include "daemon_render_res.hpp"
 #include "daemon_draw_stat.hpp"
+#include "daemon_fg_status.hpp"
 #include "daemon_thread_cpu.hpp"
 #include "globalconf.hpp"
 
@@ -857,6 +858,18 @@ void *sys_stats_thread(void *args) noexcept {
         bits |= ONION_SYS_DRAWS;
     } else if (!of::has(mask, of::kDraws)) {
       onion::daemon::draw_stat::field_off();
+    }
+
+    /* Frame-generation status: a text file the FG tool in the title writes
+     * (daemon_fg_status.cpp). Read-only, so it runs whether or not a title is
+     * up; the file's own staleness rule hides the fields once it stops. */
+    if (of::has(mask, of::kFg) || of::has(mask, of::kUps)) {
+      if (onion::daemon::fg_status::probe(
+              title_running ? std::string_view(title.tid) : std::string_view(),
+              &rec))
+        bits |= ONION_SYS_FG;
+    } else {
+      onion::daemon::fg_status::field_off();
     }
 
     if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))

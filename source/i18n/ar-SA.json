@@ -187,6 +187,8 @@
         "overlay.field.thr_cpu": "Busiest game threads (CPU ms per frame)",
         "overlay.field.game_cpu": "Game CPU load (cores busy)",
         "overlay.field.draws": "عدد أوامر الرسم لكل إطار",
+        "overlay.field.fg": "حالة توليد الإطارات (FG)",
+        "overlay.field.ups": "أداة رفع الدقة والدقة (العرض → الإخراج)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

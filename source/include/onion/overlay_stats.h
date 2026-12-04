@@ -75,6 +75,7 @@ enum OnionSysStatsBit {
   ONION_SYS_RENDER = 1u << 17, /* render_w / render_h (internal 3D res) */
   ONION_SYS_THREAD_CPU = 1u << 18, /* thr_* (per-thread CPU time of the title) */
   ONION_SYS_DRAWS = 1u << 19,      /* draw_* (draw calls per frame) */
+  ONION_SYS_FG = 1u << 20,         /* fg_* (frame-generation status file) */
 };
 
 #define ONION_SYS_THR_TOP 3
@@ -123,7 +124,21 @@ struct OnionSysStats {
   uint16_t draw_submits;  /* command buffers per frame */
   uint8_t draw_multi_pct; /* share whose real count lives in GPU memory */
   uint8_t draw_state;     /* low byte of the plugin's ONION_DRAWSTAT_* state */
-  uint8_t reserved[32];
+  /* Frame-generation status, from the line the FG tool writes to
+   * /data/ps5-fg-status.txt (onion/fg_status.hpp). 0 = unknown throughout,
+   * except fg_gens (0xFF). */
+  uint8_t fg_on;          /* 1 frame generation on, 0 off */
+  uint8_t fg_eng;         /* onion::fg_status::Engine */
+  uint8_t fg_gens;        /* generated frames per real frame */
+  uint8_t fg_ups;         /* onion::fg_status::Upscaler */
+  uint16_t fg_base_x100;  /* game frame rate x100 */
+  uint16_t fg_out_x100;   /* frame rate on screen x100 */
+  uint16_t fg_hz_x100;    /* display refresh x100 */
+  uint16_t fg_rin_w;      /* render size before upscaling */
+  uint16_t fg_rin_h;
+  uint16_t fg_rout_w;     /* size after upscaling */
+  uint16_t fg_rout_h;
+  uint8_t reserved[14];
 };
 
 static inline uint64_t onion_stats_realtime_ns(void) {
@@ -227,4 +242,6 @@ static_assert(offsetof(OnionSysStats, game_rss_bytes) % 8 == 0,
               "game_rss_bytes must be 8-byte aligned");
 static_assert(offsetof(OnionSysStats, uptime_s) % 8 == 0,
               "uptime_s must be 8-byte aligned");
+static_assert(offsetof(OnionSysStats, fg_base_x100) % 2 == 0,
+              "fg_* rates must be 2-byte aligned");
 #endif

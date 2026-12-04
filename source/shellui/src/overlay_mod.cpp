@@ -17,6 +17,7 @@
 #include "overlay_layout.hpp"
 #include "overlay_text_metrics.hpp"
 
+#include <onion/fg_status.hpp>
 #include <onion/fps_sample.h>
 #include <onion/overlay_fields.hpp>
 #include <onion/overlay_stats.h>
@@ -345,6 +346,18 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
     std::snprintf(buf, n, "%s%u", s.sys.draw_multi_pct >= 5 ? "~" : "",
                   s.sys.draw_calls);
     return true;
+  case of::kFg:
+    /* "40 → 120 (x3 MVFG)" / "OFF", from the FG tool's status file; hidden
+     * while the file is missing or stale. */
+    if (!sys_has(s, ONION_SYS_FG))
+      return false;
+    onion::fg_status::format_fg(s.sys, buf, n);
+    return true;
+  case of::kUps:
+    /* "FSR4 1080p → 1440p", from the same file. */
+    if (!sys_has(s, ONION_SYS_FG))
+      return false;
+    return onion::fg_status::format_ups(s.sys, buf, n);
   case of::kCpuTemp:
     if (!m.cpu_temp_ok)
       return false;

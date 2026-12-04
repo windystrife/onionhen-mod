@@ -172,6 +172,7 @@ TEST_CXX_SRCS := \
   test_ctx_shadow.cpp \
   test_thread_cpu.cpp \
   test_draw_count.cpp \
+  test_fg_status.cpp \
 	test_fps_formula.cpp \
 	test_app_lifecycle.cpp \
 	test_sprx_loader.cpp \
