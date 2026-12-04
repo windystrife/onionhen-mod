@@ -306,6 +306,19 @@ inline void fill(const Status &st, OnionSysStats *rec) {
 }
 
 /**
+ * RENDER from the status line: the upscaler input size (rin) the FG tool reads
+ * from the game every frame. Call only with a fresh line already copied by
+ * fill(). Returns false, leaving render_w/h alone, while rin is unknown.
+ */
+inline bool render_from_status(OnionSysStats *rec) {
+  if (rec == nullptr || rec->fg_rin_w == 0 || rec->fg_rin_h == 0)
+    return false;
+  rec->render_w = rec->fg_rin_w;
+  rec->render_h = rec->fg_rin_h;
+  return true;
+}
+
+/**
  * FG field text: "40 → 120 (x3 MVFG)" while frame generation is on,
  * "OFF" while the writer says it is off. Parts the writer did not know are
  * left out. Always writes something for a fresh record.

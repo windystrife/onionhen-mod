@@ -134,6 +134,8 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
   {kUptime,   "uptime",    "UP",     "UPTIME",       Group::Sys,  Source::Sys,     false},
   {kKstuff,   "kstuff",    "KSTUFF", "KSTUFF",       Group::Sys,  Source::Sys,     false},
   {kUser,     "user",      "USER",   "USER",         Group::Sys,  Source::Sys,     false},
+  /* RENDER: the FG tool's upscaler input (rin in /data/ps5-fg-status.txt)
+   * while that file is fresh, else the GPU context-register vote. */
   {kRender,   "render",    "RENDER", "RENDER",       Group::Perf, Source::Sys,     false},
   /* Per-thread CPU time of the title (onion/thread_cpu.hpp): the two busiest
    * threads by name with CPU ms per frame, and all title threads in cores. */

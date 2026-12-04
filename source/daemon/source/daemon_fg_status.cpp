@@ -36,6 +36,8 @@ struct State {
   Seen seen = Seen::None;
   int last_fg = -1;
   uint8_t last_eng = 0xFF;
+  uint8_t last_ups = 0xFF;
+  uint16_t last_rin_w = 0, last_rin_h = 0;
 };
 
 State g_st;
@@ -102,7 +104,8 @@ void note(Seen now, const std::string &path, const char *why) {
   g_st.path = path;
   switch (now) {
   case Seen::Missing:
-    LOG_INFO("fg-status: no %s (nor in the title's sandbox): FG/UPS hidden",
+    LOG_INFO("fg-status: no %s (nor in the title's sandbox): FG/UPS hidden, "
+             "RENDER from the GPU vote",
              fs::kPath);
     break;
   case Seen::Unparsed:
@@ -110,7 +113,9 @@ void note(Seen now, const std::string &path, const char *why) {
              path.c_str(), why);
     break;
   case Seen::Stale:
-    LOG_INFO("fg-status: %s is stale (%s): FG/UPS hidden", path.c_str(), why);
+    LOG_INFO("fg-status: %s is stale (%s): FG/UPS hidden, RENDER from the "
+             "GPU vote",
+             path.c_str(), why);
     break;
   case Seen::Fresh:
     LOG_INFO("fg-status: reading %s", path.c_str());
@@ -178,9 +183,16 @@ bool probe(std::string_view title_id, OnionSysStats *rec) {
   }
 
   note(Seen::Fresh, path, nullptr);
-  if (st.fg != g_st.last_fg || st.eng != g_st.last_eng) {
+  /* One line per change of what the overlay shows, so a 1080p <-> 1440p
+   * switch in the FG tool's menu is visible in the log with its time. */
+  if (st.fg != g_st.last_fg || st.eng != g_st.last_eng ||
+      st.ups != g_st.last_ups || st.rin_w != g_st.last_rin_w ||
+      st.rin_h != g_st.last_rin_h) {
     g_st.last_fg = st.fg;
     g_st.last_eng = st.eng;
+    g_st.last_ups = st.ups;
+    g_st.last_rin_w = st.rin_w;
+    g_st.last_rin_h = st.rin_h;
     LOG_INFO("fg-status: fg=%d eng=%u gens=%d base=%u out=%u hz=%u ups=%u "
              "rin=%ux%u rout=%ux%u seq=%llu",
              st.fg, static_cast<unsigned>(st.eng), st.gens, st.base_x100,
@@ -200,6 +212,8 @@ void field_off() {
   g_st.path.clear();
   g_st.last_fg = -1;
   g_st.last_eng = 0xFF;
+  g_st.last_ups = 0xFF;
+  g_st.last_rin_w = g_st.last_rin_h = 0;
 }
 
 } // namespace onion::daemon::fg_status

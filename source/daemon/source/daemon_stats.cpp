@@ -18,6 +18,7 @@
 #include "daemon_thread_cpu.hpp"
 #include "globalconf.hpp"
 
+#include <onion/fg_status.hpp>
 #include <onion/fps_dce.hpp>
 #include <onion/fps_formula.hpp>
 #include <onion/frame_stats.hpp>
@@ -816,8 +817,25 @@ void *sys_stats_thread(void *args) noexcept {
       }
     }
 
+    /* Frame-generation status: a text file the FG tool in the title writes
+     * (daemon_fg_status.cpp). Read-only, so it runs whether or not a title is
+     * up; the file's own staleness rule hides the fields once it stops. Also
+     * read for RENDER, whose first source it is (below). */
+    bool fg_fresh = false;
+    if (of::has(mask, of::kFg) || of::has(mask, of::kUps) || want_render) {
+      fg_fresh = onion::daemon::fg_status::probe(
+          title_running ? std::string_view(title.tid) : std::string_view(),
+          &rec);
+      if (fg_fresh)
+        bits |= ONION_SYS_FG;
+    } else {
+      onion::daemon::fg_status::field_off();
+    }
+
     /* Internal 3D render mode: probed live from the GPU context-register
-     * shadow while a title runs (daemon_render_res.cpp). */
+     * shadow while a title runs (daemon_render_res.cpp). The probe keeps
+     * running while the FG status file is fresh, so its history is current
+     * when the file goes away. */
     if (want_render && title.pid > 0) {
       uint16_t render_w = 0, render_h = 0;
       const uint16_t out_w = vo.valid ? vo.w : 0;
@@ -829,6 +847,12 @@ void *sys_stats_thread(void *args) noexcept {
         bits |= ONION_SYS_RENDER;
       }
     }
+    /* The upscaler input size the FG tool reads from the game every frame wins
+     * over the context-register vote: it follows a 1080p <-> 1440p switch at
+     * once, where the vote holds a smaller size back for 10 s and can catch a
+     * 720p pass. The vote stays the fallback (no file, stale, rin unknown). */
+    if (want_render && fg_fresh && onion::fg_status::render_from_status(&rec))
+      bits |= ONION_SYS_RENDER;
 
     /* Per-thread CPU time of the title (daemon_thread_cpu.cpp). */
     if ((of::has(mask, of::kThrCpu) || of::has(mask, of::kGameCpu)) &&
@@ -858,18 +882,6 @@ void *sys_stats_thread(void *args) noexcept {
         bits |= ONION_SYS_DRAWS;
     } else if (!of::has(mask, of::kDraws)) {
       onion::daemon::draw_stat::field_off();
-    }
-
-    /* Frame-generation status: a text file the FG tool in the title writes
-     * (daemon_fg_status.cpp). Read-only, so it runs whether or not a title is
-     * up; the file's own staleness rule hides the fields once it stops. */
-    if (of::has(mask, of::kFg) || of::has(mask, of::kUps)) {
-      if (onion::daemon::fg_status::probe(
-              title_running ? std::string_view(title.tid) : std::string_view(),
-              &rec))
-        bits |= ONION_SYS_FG;
-    } else {
-      onion::daemon::fg_status::field_off();
     }
 
     if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))

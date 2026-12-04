@@ -21,7 +21,7 @@ namespace onion::daemon::fg_status {
  */
 bool probe(std::string_view title_id, OnionSysStats *rec);
 
-/** Both fields are off: forget the staleness state. */
+/** FG, UPS and RENDER are all off: forget the staleness state. */
 void field_off();
 
 } // namespace onion::daemon::fg_status

@@ -230,6 +230,44 @@ int test_mvfg_f2_line(void) {
   return 0;
 }
 
+/* RENDER takes rin from a fresh line, and leaves the GPU vote alone while rin
+ * is unknown. The real line read from the PS5 after the F2b r2 run (12-04). */
+int test_render_from_status(void) {
+  OnionSysStats r = rec_from("v=1 seq=364 fg=0 eng=- gens=0 base=3052 "
+                             "out=3052 hz=- ups=off rin=2560x1440 "
+                             "rout=2560x1440");
+  r.render_w = 1280; /* what the vote held back, e.g. a 720p pass */
+  r.render_h = 720;
+  TEST_ASSERT_TRUE(fs::render_from_status(&r));
+  TEST_ASSERT_EQ_INT(2560, r.render_w);
+  TEST_ASSERT_EQ_INT(1440, r.render_h);
+
+  /* The mvfg menu switches to 1080p: the next line carries it straight. */
+  r = rec_from("v=1 seq=365 fg=0 ups=taa rin=1920x1080 rout=2560x1440");
+  r.render_w = 2560;
+  r.render_h = 1440;
+  TEST_ASSERT_TRUE(fs::render_from_status(&r));
+  TEST_ASSERT_EQ_INT(1920, r.render_w);
+  TEST_ASSERT_EQ_INT(1080, r.render_h);
+
+  /* rin unknown or 0x0: the vote stays. */
+  r = rec_from("v=1 seq=366 fg=0 ups=off rin=- rout=2560x1440");
+  r.render_w = 2560;
+  r.render_h = 1440;
+  TEST_ASSERT_TRUE(!fs::render_from_status(&r));
+  TEST_ASSERT_EQ_INT(2560, r.render_w);
+  r = rec_from("v=1 seq=367 fg=0 rin=0x0");
+  TEST_ASSERT_TRUE(!fs::render_from_status(&r));
+  TEST_ASSERT_TRUE(!fs::render_from_status(nullptr));
+
+  /* ups=fsr4 from the F4 build. */
+  char buf[48];
+  r = rec_from("v=1 seq=368 fg=0 ups=fsr4 rin=1920x1080 rout=3840x2160");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 2160p", buf);
+  return 0;
+}
+
 int test_record_layout_and_fields(void) {
   TEST_ASSERT_EQ_INT(ONION_SYS_STATS_BYTES,
                      static_cast<int>(sizeof(OnionSysStats)));
@@ -265,6 +303,8 @@ extern "C" int test_fg_status_suite(void) {
   failures += onion_test_run("fg_status.fg_text", test_fg_text);
   failures += onion_test_run("fg_status.ups_text", test_ups_text);
   failures += onion_test_run("fg_status.mvfg_f2_line", test_mvfg_f2_line);
+  failures +=
+      onion_test_run("fg_status.render_from_status", test_render_from_status);
   failures +=
       onion_test_run("fg_status.layout", test_record_layout_and_fields);
   return failures;
