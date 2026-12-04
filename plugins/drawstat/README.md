@@ -69,6 +69,28 @@ it is there, and the daemon writes it out and loads it into the title when the
 DRAWS field is switched on. One ELF to load, nothing to bind by hand. Without
 the PRX the build still works and the field logs that it is not embedded.
 
+## Loading is rationed
+
+Loading a module into a running title goes through ptrace and a remote thread
+in that title, and a failed load is not free. The first hardware run (12-04,
+GTA VI) had three loads 15 s apart, the first 0.8 s after the title started;
+all three were refused with `0x8002000d` and the title exited two seconds after
+the third. The plugin's own code never ran -- the loader machinery alone did
+that. So the daemon now:
+
+- waits until the title has been up **90 s** (process start time from kinfo;
+  upstream's `examples/sprx_hello` also says to load once the game has
+  finished starting);
+- asks for **one** load per title process, whatever the outcome;
+- after a failed load, asks for **none** -- in that title or the next -- until
+  the field is switched off and on, which is the user asking for one more try;
+- writes the PRX only when the bytes on disk differ from the embedded ones
+  (12-04: the file found there was the unwrapped OELF of this module, 67154
+  bytes instead of the 19 KB FSELF, written by something unknown);
+- logs which way the sprx manager will go: it passes the `/data` path straight
+  through when the file is visible inside the title's sandbox and stages a copy
+  otherwise, and a `0x8002000d` means something different in each case.
+
 `clang`, `ld.lld` and `python3` are enough — no proprietary SDK — and the
 linker script, CRT and packer are shared with `examples/sprx_hello`.
 
@@ -90,4 +112,15 @@ drawstat: submits=… draws=… multi=… disp=… mdwords=… reject=… unread
   because the number is then a floor.
 - `mtsc` — millions of TSC ticks spent in the counter, the cost of having it on.
 
-The daemon's own side logs under `draw-stat:` in `/data/OnionHEN/OnionHEN.log`.
+The daemon's own side logs under `draw-stat:` in `/data/OnionHEN/OnionHEN.log`:
+
+```
+draw-stat: PPSA38500 up 12s (process start); loading the plugin once it has been up 90s
+draw-stat: sandbox /mnt/sandbox/PPSA38500_001: the module is visible inside it, ...
+draw-stat: load into pid=… title=… after 90s: ok=…
+draw-stat: plugin up in pid=… block=0x… submit=0x… (nid|name) sites=… state=0x…
+```
+
+The plugin publishes its block as soon as its worker starts, before it binds
+anything, so "loaded but did not bind" (`state` without the RESOLVED bit) and
+"never started" (no block at all) can be told apart.

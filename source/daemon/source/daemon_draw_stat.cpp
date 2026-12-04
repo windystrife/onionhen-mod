@@ -62,10 +62,22 @@ constexpr const char *kPrxPath = "/data/OnionHEN/sprx/onion_drawstat.prx";
 constexpr const char *kAddrPath = "/data/OnionHEN/sprx/onion_drawstat.addr";
 constexpr const char *kPluginId = "onion_drawstat";
 
-/* How long to keep waiting for the plugin to publish its block before saying
- * so: it sleeps a few seconds on purpose, then retries the call-site scan. */
-constexpr uint64_t kInstallRetryNs = 15ull * kNsPerSec;
-constexpr int kInstallAttempts = 4;
+/* Loading a module into a running title goes through ptrace and a remote
+ * thread in that title, and a failed load is not free. 12-04, GTA VI: three
+ * loads 15 s apart, the first 0.8 s after the title started, all refused with
+ * 0x8002000d; the title exited 2 s after the third, and the next launch's load
+ * ended in "post-load cleanup failed". So:
+ *   - load only once the title has been up kSettleNs (upstream's own advice in
+ *     examples/sprx_hello: load once the game has finished starting);
+ *   - one load per title process, whatever the outcome;
+ *   - after a failed load, none again until the field is switched off and on,
+ *     which is the user asking for another try (field_off()). */
+constexpr uint64_t kSettleNs = 90ull * kNsPerSec;
+/* The plugin publishes its block as soon as its worker starts; a load the
+ * loader accepted that has published nothing by now is not coming up. */
+constexpr uint64_t kPublishWaitNs = 60ull * kNsPerSec;
+/* A process age past this is a bad kinfo read, not a real one. */
+constexpr uint64_t kMaxSaneAgeNs = 7ull * 24ull * 3600ull * kNsPerSec;
 constexpr uint64_t kSummaryGapNs = 60ull * kNsPerSec;
 constexpr int kSummaryMaxLogs = 30;
 
@@ -95,10 +107,14 @@ uint64_t mono_ns() {
 struct State {
   pid_t pid = -1;
   std::string title_id;
-  bool install_done = false;  /* the plugin has published its block */
-  bool install_failed = false;/* give up until the title changes */
-  int install_attempts = 0;
-  uint64_t next_install_ns = 0;
+  uint64_t first_seen_ns = 0;
+  bool install_done = false; /* the plugin has published its block */
+  bool load_asked = false;   /* this process has had its one load */
+  bool load_ok = false;      /* ...and the loader took it: never load again */
+  uint64_t load_ns = 0;
+  bool gave_up = false;      /* nothing more for this process */
+  bool logged_wait = false;
+  bool logged_unbound = false;
   bool dce_tried = false;
   uint64_t block_va = 0;
   bool logged_block = false;
@@ -113,26 +129,58 @@ State g_st;
 /* Kept out of State: DceSource owns an fd and is not copy-assignable, while
  * State is reset wholesale when the title changes. */
 onion::fps::DceSource g_dce;
+/* Also outside State, so a title restart does not clear it: after a failed
+ * load nothing loads again until the field is switched off and on. */
+bool g_load_failed = false;
+bool g_logged_held = false;
 
 /* ---- writing the plugin out -------------------------------------------- */
 
-bool file_size(const char *path, size_t *out) {
-  struct stat st{};
-  if (::stat(path, &st) != 0)
+/* Compares the file on disk with the embedded bytes. Size alone is not proof:
+ * on 12-04 the file found there was not the one written (the unwrapped OELF of
+ * the same module, 67154 bytes instead of the 19074-byte FSELF, writer
+ * unknown). @have and @head describe what is there, for the log. */
+bool on_disk_matches(size_t *have, uint32_t *head) {
+  *have = 0;
+  *head = 0;
+  FILE *f = std::fopen(kPrxPath, "rb");
+  if (f == nullptr)
     return false;
-  *out = static_cast<size_t>(st.st_size);
-  return true;
+  const unsigned char *want = embedded_data();
+  const size_t n = embedded_bytes();
+  unsigned char buf[4096];
+  size_t off = 0;
+  bool same = true;
+  for (;;) {
+    const size_t got = std::fread(buf, 1, sizeof(buf), f);
+    if (got == 0)
+      break;
+    if (off == 0 && got >= 4)
+      *head = (static_cast<uint32_t>(buf[0]) << 24) |
+              (static_cast<uint32_t>(buf[1]) << 16) |
+              (static_cast<uint32_t>(buf[2]) << 8) | static_cast<uint32_t>(buf[3]);
+    if (same && (off + got > n || std::memcmp(buf, want + off, got) != 0))
+      same = false;
+    off += got;
+  }
+  (void)std::fclose(f);
+  *have = off;
+  return same && off == n;
 }
 
-/* Writes the embedded PRX only when it is missing or a different size, so a
- * title restart does not rewrite it every time. */
+/* Writes the embedded PRX unless exactly those bytes are already there. */
 bool ensure_prx_on_disk() {
   const size_t want = embedded_bytes();
   if (want == 0)
     return false;
   size_t have = 0;
-  if (file_size(kPrxPath, &have) && have == want)
+  uint32_t head = 0;
+  if (on_disk_matches(&have, &head))
     return true;
+  if (have != 0)
+    LOG_INFO("draw-stat: %s held another file (%zu bytes, starts %08x; ours "
+             "is %zu bytes, starts 5414f5ee); replacing it",
+             kPrxPath, have, static_cast<unsigned>(head), want);
 
   (void)::mkdir(sprx_plugins::kSprxDir, 0777);
   FILE *f = std::fopen(kPrxPath, "wb");
@@ -252,38 +300,118 @@ bool read_block(pid_t pid, uint64_t va, OnionDrawStat *out) {
 
 /* ---- install ------------------------------------------------------------ */
 
-void try_install(pid_t pid, std::string_view title_id, uint64_t now) {
-  if (g_st.install_attempts >= kInstallAttempts) {
-    if (!g_st.install_failed) {
-      g_st.install_failed = true;
-      LOG_INFO("draw-stat: the plugin did not come up in %s after %d tries; "
-               "DRAWS stays empty",
-               std::string(title_id).c_str(), kInstallAttempts);
+/* Logs which way the sprx manager will go. It passes the host path straight
+ * to the title when the file is visible inside the title's sandbox
+ * (/mnt/sandbox/<TID>_NNN + path), and stages a copy otherwise — so a
+ * 0x8002000d (EACCES) answer means something different in each case. Same
+ * slot choice as the manager: the newest <TID>_NNN directory. */
+void log_sandbox_view(std::string_view title_id) {
+  std::string best;
+  time_t best_mtime = 0;
+  for (int slot = 0; slot <= 50; ++slot) {
+    char dir[96];
+    std::snprintf(dir, sizeof(dir), "/mnt/sandbox/%.*s_%03d",
+                  static_cast<int>(title_id.size()), title_id.data(), slot);
+    struct stat st{};
+    if (::stat(dir, &st) == 0 && S_ISDIR(st.st_mode) &&
+        (best.empty() || st.st_mtime >= best_mtime)) {
+      best = dir;
+      best_mtime = st.st_mtime;
+    }
+  }
+  if (best.empty()) {
+    LOG_INFO("draw-stat: no /mnt/sandbox/%.*s_NNN directory",
+             static_cast<int>(title_id.size()), title_id.data());
+    return;
+  }
+  const std::string inside = best + kPrxPath;
+  struct stat st{};
+  const bool visible = ::stat(inside.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+  LOG_INFO("draw-stat: sandbox %s: the module is %s", best.c_str(),
+           visible ? "visible inside it, so the manager passes the /data path "
+                     "straight through"
+                   : "not visible inside it, so the manager stages a copy");
+}
+
+/* The one load this title process gets, once it has settled. */
+void maybe_install(pid_t pid, std::string_view title_id, uint64_t age_ns,
+                   uint64_t now) {
+  if (g_st.gave_up)
+    return;
+
+  if (g_st.load_asked) {
+    /* The loader said yes; wait for the plugin to publish its block. */
+    if (now - g_st.load_ns >= kPublishWaitNs) {
+      g_st.gave_up = true;
+      g_load_failed = true;
+      LOG_INFO("draw-stat: the loader accepted the plugin in pid=%d but it "
+               "published nothing in %llus; not loading again until DRAWS is "
+               "switched off and on",
+               static_cast<int>(pid),
+               static_cast<unsigned long long>(kPublishWaitNs / kNsPerSec));
     }
     return;
   }
-  ++g_st.install_attempts;
-  g_st.next_install_ns = now + kInstallRetryNs;
+
+  if (g_load_failed) {
+    g_st.gave_up = true;
+    if (!g_logged_held) {
+      g_logged_held = true;
+      LOG_INFO("draw-stat: an earlier load failed; not loading into %s until "
+               "DRAWS is switched off and on",
+               std::string(title_id).c_str());
+    }
+    return;
+  }
+
+  /* How long the title has been up: the process start time when kinfo gives a
+   * sane one, else the time since this field first saw the process. */
+  uint64_t up = age_ns;
+  if (up == 0 || up > kMaxSaneAgeNs)
+    up = now - g_st.first_seen_ns;
+  if (up < kSettleNs) {
+    if (!g_st.logged_wait) {
+      g_st.logged_wait = true;
+      LOG_INFO("draw-stat: %s up %llus (%s); loading the plugin once it has "
+               "been up %llus",
+               std::string(title_id).c_str(),
+               static_cast<unsigned long long>(up / kNsPerSec),
+               up == age_ns ? "process start" : "since first seen",
+               static_cast<unsigned long long>(kSettleNs / kNsPerSec));
+    }
+    return;
+  }
+
+  g_st.load_asked = true;
+  g_st.load_ns = now;
 
   if (embedded_bytes() == 0) {
-    g_st.install_attempts = kInstallAttempts;
+    g_st.gave_up = true;
     LOG_INFO("draw-stat: this build has no embedded plugin "
              "(build plugins/drawstat and reconfigure); DRAWS unavailable");
     return;
   }
   if (!ensure_prx_on_disk() || !ensure_catalog_entry()) {
-    g_st.install_attempts = kInstallAttempts;
+    g_st.gave_up = true;
+    g_load_failed = true;
     return;
   }
 
-  /* First attempt only: the catalog on disk changed, so re-read it. */
-  if (g_st.install_attempts == 1)
-    (void)sprx_plugins::reload_catalog();
+  log_sandbox_view(title_id);
+  (void)sprx_plugins::reload_catalog();
   const auto result = sprx_plugins::load_now(kPluginId);
-  LOG_INFO("draw-stat: load attempt %d for pid=%d title=%s ok=%d%s%s",
-           g_st.install_attempts, static_cast<int>(pid),
-           std::string(title_id).c_str(), result.success ? 1 : 0,
-           result.error.empty() ? "" : " err=", result.error.c_str());
+  g_st.load_ok = result.success;
+  LOG_INFO("draw-stat: load into pid=%d title=%s after %llus: ok=%d%s%s",
+           static_cast<int>(pid), std::string(title_id).c_str(),
+           static_cast<unsigned long long>(up / kNsPerSec),
+           result.success ? 1 : 0, result.error.empty() ? "" : " err=",
+           result.error.c_str());
+  if (!result.success) {
+    g_st.gave_up = true;
+    g_load_failed = true;
+    LOG_INFO("draw-stat: no retry, in this title or the next; switch DRAWS off "
+             "and on to allow one more load");
+  }
 }
 
 void log_summary(const OnionDrawStat &b, const onion::draws::Rate::Out &out,
@@ -312,7 +440,23 @@ void reset() {
   g_st = State{};
 }
 
-bool probe(pid_t pid, std::string_view title_id, OnionSysStats *rec) {
+void field_off() {
+  if (g_load_failed || g_logged_held)
+    LOG_INFO("draw-stat: DRAWS switched off; switching it on again allows one "
+             "more load");
+  g_load_failed = false;
+  g_logged_held = false;
+  /* The running title may try again too — unless the loader already took the
+   * plugin, which would then be in the process twice. */
+  if (!g_st.load_ok && !g_st.install_done) {
+    g_st.load_asked = false;
+    g_st.gave_up = false;
+    g_st.logged_wait = false;
+  }
+}
+
+bool probe(pid_t pid, std::string_view title_id, uint64_t title_age_ns,
+           OnionSysStats *rec) {
   if (pid <= 0 || rec == nullptr)
     return false;
 
@@ -321,8 +465,11 @@ bool probe(pid_t pid, std::string_view title_id, OnionSysStats *rec) {
     reset();
     g_st.pid = pid;
     g_st.title_id.assign(title_id);
-    /* A block address left over from the previous title must not be read. */
-    (void)::unlink(kAddrPath);
+    g_st.first_seen_ns = now;
+    /* The block address file is NOT removed here: read_published_address()
+     * already rejects one written by another pid, and keeping it lets a
+     * restarted daemon find a plugin that is still loaded instead of loading
+     * a second copy into the same title. */
   }
 
   /* Has the plugin published its block yet? */
@@ -332,8 +479,7 @@ bool probe(pid_t pid, std::string_view title_id, OnionSysStats *rec) {
       g_st.block_va = va;
       g_st.install_done = true;
     } else {
-      if (!g_st.install_failed && now >= g_st.next_install_ns)
-        try_install(pid, title_id, now);
+      maybe_install(pid, title_id, title_age_ns, now);
       return false;
     }
   }
@@ -356,6 +502,12 @@ bool probe(pid_t pid, std::string_view title_id, OnionSysStats *rec) {
              static_cast<unsigned long long>(b.submit_addr),
              (b.state & ONION_DRAWSTAT_NID) ? " (nid)" : " (name)", b.sites,
              b.state);
+  }
+  if ((b.state & ONION_DRAWSTAT_RESOLVED) == 0 && !g_st.logged_unbound &&
+      now - g_st.load_ns >= 10ull * kNsPerSec) {
+    g_st.logged_unbound = true;
+    LOG_INFO("draw-stat: the plugin is up but sceAgcDriverSubmitDcb did not "
+             "bind under either spelling; nothing is being counted");
   }
   if ((b.state & ONION_DRAWSTAT_SCANNED) != 0 && b.sites == 0 &&
       !g_st.logged_no_site) {

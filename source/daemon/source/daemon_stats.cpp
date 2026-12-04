@@ -838,9 +838,26 @@ void *sys_stats_thread(void *args) noexcept {
     /* Draw calls per frame: counted inside the title by the
      * onion_drawstat plugin, which this call installs and loads on
      * demand (daemon_draw_stat.cpp). */
-    if (of::has(mask, of::kDraws) && title_running && title.pid > 0 &&
-        onion::daemon::draw_stat::probe(title.pid, title.tid, &rec))
-      bits |= ONION_SYS_DRAWS;
+    if (of::has(mask, of::kDraws) && title_running && title.pid > 0) {
+      /* The title's age decides when the plugin may load (not before the
+       * game has finished starting). ki_start sits in the SDK-sized prefix
+       * read_kinfo_pid keeps; 0 means unknown and draw_stat falls back. */
+      uint64_t age_ns = 0;
+      struct kinfo_proc ki {};
+      if (read_kinfo_pid(title.pid, &ki) && ki.ki_start.tv_sec > 0) {
+        struct timeval tv {};
+        (void)gettimeofday(&tv, nullptr);
+        const int64_t us =
+            (static_cast<int64_t>(tv.tv_sec) - ki.ki_start.tv_sec) * 1000000ll +
+            (static_cast<int64_t>(tv.tv_usec) - ki.ki_start.tv_usec);
+        if (us > 0)
+          age_ns = static_cast<uint64_t>(us) * 1000ull;
+      }
+      if (onion::daemon::draw_stat::probe(title.pid, title.tid, age_ns, &rec))
+        bits |= ONION_SYS_DRAWS;
+    } else if (!of::has(mask, of::kDraws)) {
+      onion::daemon::draw_stat::field_off();
+    }
 
     if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))
       bits |= ONION_SYS_PROC_COUNT;

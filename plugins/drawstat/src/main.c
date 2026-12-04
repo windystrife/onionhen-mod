@@ -464,6 +464,10 @@ static void *ds_worker(void *arg) {
 
   (void)arg;
   g_onion_drawstat.pid = (uint32_t)getpid();
+  /* Publish first, so the daemon can read the state bits even when nothing
+   * below works out -- "did not bind" and "never started" must not look the
+   * same from outside. */
+  ds_publish_address();
 
   /* A call site only holds the entry point's address once the title has
    * actually called it, so give the first frames a moment. */
@@ -487,7 +491,6 @@ static void *ds_worker(void *arg) {
   g_onion_drawstat.submit_addr = target;
   g_onion_drawstat.hook_addr = (uint64_t)(uintptr_t)&ds_submit_hook;
   g_onion_drawstat.state |= ONION_DRAWSTAT_RESOLVED;
-  ds_publish_address();
 
   ds_learn_self();
 
