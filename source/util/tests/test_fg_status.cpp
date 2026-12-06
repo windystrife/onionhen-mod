@@ -154,7 +154,7 @@ int test_fg_text(void) {
   char buf[48];
   OnionSysStats r = rec_from(kSample);
   fs::format_fg(r, buf, sizeof(buf));
-  TEST_ASSERT_STREQ("40 \xE2\x86\x92 120 (x3 MVFG)", buf);
+  TEST_ASSERT_STREQ("40.0 \xE2\x86\x92 119.9 (x3 MVFG)", buf);
 
   r = rec_from("v=1 seq=1 fg=0 eng=mvfg base=6000 out=6000");
   fs::format_fg(r, buf, sizeof(buf));
@@ -163,11 +163,11 @@ int test_fg_text(void) {
   /* gens unknown: the multiplier comes from out / base. */
   r = rec_from("fg=1 eng=lsfg base=3000 out=6000");
   fs::format_fg(r, buf, sizeof(buf));
-  TEST_ASSERT_STREQ("30 \xE2\x86\x92 60 (x2 LSFG)", buf);
+  TEST_ASSERT_STREQ("30.0 \xE2\x86\x92 60.0 (x2 LSFG)", buf);
 
   r = rec_from("fg=1 out=12000");
   fs::format_fg(r, buf, sizeof(buf));
-  TEST_ASSERT_STREQ("120", buf);
+  TEST_ASSERT_STREQ("120.0", buf);
 
   /* On, no frame rate yet: the FG tool's own "FRAME GEN STARTING". */
   r = rec_from("fg=1 eng=fsr3");
@@ -339,20 +339,20 @@ int test_frames_prefer_measured(void) {
                              "out=7908 hz=11988 ups=fsr4 rin=1920x1080 "
                              "rout=2560x1440");
   TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("79", buf);
+  TEST_ASSERT_STREQ("79.1", buf);
   TEST_ASSERT_TRUE(fs::format_frames(r, false, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("40", buf);
+  TEST_ASSERT_STREQ("39.5", buf);
 
   /* The next FSR4 build adds the banner's measured counters. */
   r = rec_from("v=1 seq=531 fg=1 eng=mvfg gens=1 base=3954 out=7908 "
                "real=3900 total=6900 hz=11988 ups=fsr4 rin=1920x1080 "
                "rout=2560x1440");
   TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("69", buf);
+  TEST_ASSERT_STREQ("69.0", buf);
   TEST_ASSERT_TRUE(fs::format_frames(r, false, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("39", buf);
+  TEST_ASSERT_STREQ("39.0", buf);
   fs::format_fg(r, buf, sizeof(buf));
-  TEST_ASSERT_STREQ("39 \xE2\x86\x92 69 (x2 MVFG)", buf);
+  TEST_ASSERT_STREQ("39.0 \xE2\x86\x92 69.0 (x2 MVFG)", buf);
 
   /* Nothing known: hidden. */
   r = rec_from("v=1 seq=1 fg=0");
@@ -368,21 +368,21 @@ int test_gen_and_hdr(void) {
   OnionSysStats r = rec_from("v=1 seq=9 fg=1 eng=mvfg gens=1 base=3954 "
                              "out=7908 real=3900 total=6900 hdr=0");
   TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("30", buf); /* FRAME 69 - REAL 39 */
+  TEST_ASSERT_STREQ("30.0", buf); /* FRAME 69.0 - REAL 39.0 */
   TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("SDR 8-BIT", buf);
 
   /* Computed out= only: still FRAME - REAL as both fields round them. */
   r = rec_from("fg=1 base=3954 out=7908 hdr=1");
   TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("39", buf); /* FRAME 79 - REAL 40 */
+  TEST_ASSERT_STREQ("39.6", buf); /* FRAME 79.1 - REAL 39.5 */
   TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("HDR 10-BIT", buf);
 
   /* Off: nothing generated. */
   r = rec_from("fg=0 base=3000 out=3000");
   TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("0", buf);
+  TEST_ASSERT_STREQ("0.0", buf);
 
   /* On but still measuring, or no hdr= sent / a bad value: hidden. */
   r = rec_from("fg=1 eng=mvfg hdr=- ");
@@ -403,13 +403,13 @@ int test_f4s2_line(void) {
                              "out=12080 real=6040 total=11982 hz=11988 hdr=0 "
                              "ul=0 ups=fsr4 rin=1920x1080 rout=2560x1440\n");
   fs::format_fg(r, buf, sizeof(buf));
-  TEST_ASSERT_STREQ("60 \xE2\x86\x92 120 (x2 MVFG)", buf);
+  TEST_ASSERT_STREQ("60.4 \xE2\x86\x92 119.8 (x2 MVFG)", buf);
   TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("120", buf);
+  TEST_ASSERT_STREQ("119.8", buf);
   TEST_ASSERT_TRUE(fs::format_frames(r, false, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("60", buf);
+  TEST_ASSERT_STREQ("60.4", buf);
   TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("60", buf);
+  TEST_ASSERT_STREQ("59.4", buf);
   TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("SDR 8-BIT", buf);
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
@@ -424,7 +424,7 @@ int test_f4s2_line(void) {
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p (APPLYING)", buf);
   TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("80", buf);
+  TEST_ASSERT_STREQ("80.0", buf);
   return 0;
 }
 
@@ -505,6 +505,52 @@ int test_record_layout_and_fields(void) {
   return 0;
 }
 
+/* The daemon's own APU readings, PrefBar's formula. The buffer is the one
+ * the 12-06 log printed (u64 words 0..13); PrefBar summed it to 28113 mW. */
+int test_own_apu_sensors(void) {
+  const uint64_t words[16] = {0x30c00001022ull, 0xab4000014c6ull,
+                              0xaf8000003d0ull, 0x3ea0000389eull,
+                              0x1a5d00003937ull, 0x1ab0000003dcull,
+                              0, 0, 0, 0, 0, 0,
+                              0xb3b000002f2dull, 0x2f000052fcull, 0, 0};
+  uint32_t raw[32];
+  std::memcpy(raw, words, sizeof(raw));
+  TEST_ASSERT_EQ_INT(28, static_cast<int>(fs::soc_power_w(raw, 32)));
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(fs::soc_power_w(nullptr, 32)));
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(fs::soc_power_w(raw, 8)));
+  uint32_t zero[32] = {};
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(fs::soc_power_w(zero, 32)));
+
+  uint32_t dom[32] = {};
+  dom[20] = 2230;
+  TEST_ASSERT_EQ_INT(2230, static_cast<int>(fs::soc_gpu_mhz(dom, 32)));
+  dom[20] = 7;
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(fs::soc_gpu_mhz(dom, 32)));
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(fs::soc_gpu_mhz(dom, 20)));
+  return 0;
+}
+
+/* FRAME / REAL / GEN / FG sit right after FPS and FT, everything else in
+ * registry order. */
+int test_display_order(void) {
+  namespace of = onion::overlay_fields;
+  const of::Field *o = of::kDisplayOrder.f;
+  TEST_ASSERT_EQ_INT(of::kFps, o[0]);
+  TEST_ASSERT_EQ_INT(of::kFt, o[1]);
+  TEST_ASSERT_EQ_INT(of::kFgTotal, o[2]);
+  TEST_ASSERT_EQ_INT(of::kFgReal, o[3]);
+  TEST_ASSERT_EQ_INT(of::kFgGen, o[4]);
+  TEST_ASSERT_EQ_INT(of::kFg, o[5]);
+  TEST_ASSERT_TRUE(of::detail::display_order_is_permutation(of::kDisplayOrder));
+  /* The rest keep their order. */
+  int prev = -1;
+  for (int i = 6; i < of::kFieldCount; ++i) {
+    TEST_ASSERT_TRUE(static_cast<int>(o[i]) > prev);
+    prev = static_cast<int>(o[i]);
+  }
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_fg_status_suite(void) {
@@ -535,5 +581,7 @@ extern "C" int test_fg_status_suite(void) {
   failures += onion_test_run("fg_status.level_colours", test_level_colours);
   failures +=
       onion_test_run("fg_status.layout", test_record_layout_and_fields);
+  failures += onion_test_run("fg_status.own_apu", test_own_apu_sensors);
+  failures += onion_test_run("fg_status.display_order", test_display_order);
   return failures;
 }

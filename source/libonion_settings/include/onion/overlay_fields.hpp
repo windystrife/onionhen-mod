@@ -179,6 +179,50 @@ constexpr bool registry_in_order() {
 } // namespace detail
 static_assert(detail::registry_in_order(), "kFields must follow enum order");
 
+/**
+ * The order the overlay draws fields in: the registry's, except that the FG
+ * tool's frame rates (FRAME, REAL, GEN, FG) follow FPS / FT, so the two FPS
+ * sources sit side by side (owner 12-06: "để gần fps của onionhen").
+ */
+struct DisplayOrder {
+  Field f[kFieldCount];
+};
+namespace detail {
+constexpr bool is_fg_rate(Field f) {
+  return f == kFgTotal || f == kFgReal || f == kFgGen || f == kFg;
+}
+constexpr DisplayOrder make_display_order() {
+  DisplayOrder o{};
+  int n = 0;
+  for (int i = 0; i < kFieldCount; ++i) {
+    const Field f = static_cast<Field>(i);
+    if (is_fg_rate(f))
+      continue;
+    o.f[n++] = f;
+    if (f == kFt) {
+      o.f[n++] = kFgTotal;
+      o.f[n++] = kFgReal;
+      o.f[n++] = kFgGen;
+      o.f[n++] = kFg;
+    }
+  }
+  return o;
+}
+constexpr bool display_order_is_permutation(const DisplayOrder &o) {
+  for (int i = 0; i < kFieldCount; ++i) {
+    int seen = 0;
+    for (int j = 0; j < kFieldCount; ++j)
+      seen += static_cast<int>(o.f[j]) == i ? 1 : 0;
+    if (seen != 1)
+      return false;
+  }
+  return true;
+}
+} // namespace detail
+inline constexpr DisplayOrder kDisplayOrder = detail::make_display_order();
+static_assert(detail::display_order_is_permutation(kDisplayOrder),
+              "kDisplayOrder must list every field once");
+
 /** Group tag shown as the column header in the Chi tiết layout. */
 inline constexpr const char *kGroupTags[kGroupCount] = {
     "PERF", "CPU", "GPU", "MEM", "PWR", "NET", "SYS"};

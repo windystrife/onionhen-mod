@@ -294,6 +294,14 @@ inline int fmt_size(char *buf, size_t n, uint16_t w, uint16_t h) {
 /* Rounded frame rate from a x100 value. */
 inline unsigned fps_round(uint32_t x100) { return (x100 + 50u) / 100u; }
 
+/* A frame rate in tenths from a x100 value (3995 -> 400 = "40.0"). */
+inline unsigned fps_tenths(uint32_t x100) { return (x100 + 5u) / 10u; }
+
+/* "40.0" from tenths; returns snprintf's count. */
+inline int fmt_tenths(char *buf, size_t n, unsigned tenths) {
+  return std::snprintf(buf, n, "%u.%u", tenths / 10u, tenths % 10u);
+}
+
 inline const char *engine_name(uint8_t e) {
   switch (e) {
   case kEngLsfg:
@@ -447,6 +455,29 @@ inline void fill_sensors(const Sensors &st, OnionSysStats *rec) {
 }
 
 /**
+ * APU power from sceKernelGetSocPowerConsumption, read as the FG tool's
+ * payload reads it (ps5-fg native/one/sensors.inc, after PrefBar): 8 lanes in
+ * mW, the first u32 of each group of three, summed. @raw holds the call's
+ * buffer as u32 (at least 22 of them). Returns watts (truncated, as the tool
+ * shows them), 0 when the sum is not plausible.
+ */
+inline uint32_t soc_power_w(const uint32_t *raw, size_t n) {
+  if (raw == nullptr || n < 22)
+    return 0;
+  uint64_t mw = 0;
+  for (size_t lane = 0; lane < 8; ++lane)
+    mw += raw[lane * 3];
+  return mw > 0 && mw < 1000000u ? static_cast<uint32_t>(mw / 1000u) : 0u;
+}
+
+/** GPU clock from sceKernelGetSocClock: domain 20, MHz; 0 when implausible. */
+inline uint32_t soc_gpu_mhz(const uint32_t *dom, size_t n) {
+  if (dom == nullptr || n <= 20)
+    return 0;
+  return dom[20] >= 100u && dom[20] <= 5000u ? dom[20] : 0u;
+}
+
+/**
  * Real and shown frame rates (x100): the measured real= / total= when the
  * writer sends them, else base= / out= (out may be computed, not measured).
  * 0 = unknown.
@@ -458,7 +489,10 @@ inline uint32_t total_rate_x100(const OnionSysStats &s) {
   return s.fg_total_x100 ? s.fg_total_x100 : s.fg_out_x100;
 }
 
-/** FRAME (total = true) / REAL field text: "69", false while unknown. */
+/**
+ * FRAME (total = true) / REAL field text with one decimal, like FPS: "69.0",
+ * false while unknown.
+ */
 inline bool format_frames(const OnionSysStats &s, bool total, char *buf,
                           size_t n) {
   if (buf == nullptr || n == 0)
@@ -466,27 +500,28 @@ inline bool format_frames(const OnionSysStats &s, bool total, char *buf,
   const uint32_t v = total ? total_rate_x100(s) : real_rate_x100(s);
   if (v == 0)
     return false;
-  std::snprintf(buf, n, "%u", detail::fps_round(v));
+  detail::fmt_tenths(buf, n, detail::fps_tenths(v));
   return true;
 }
 
 /**
- * GEN field text: generated frames per second, the frames shown minus the
- * real ones as the two fields round them ("30" for 39 REAL / 69 FRAME), "0"
- * while frame generation is off. False while either rate is unknown.
+ * GEN field text: generated frames per second with one decimal, the frames
+ * shown minus the real ones as the two fields round them ("30.0" for 39.0
+ * REAL / 69.0 FRAME), "0.0" while frame generation is off. False while either
+ * rate is unknown.
  */
 inline bool format_gen(const OnionSysStats &s, char *buf, size_t n) {
   if (buf == nullptr || n == 0)
     return false;
   if (!s.fg_on) {
-    std::snprintf(buf, n, "0");
+    detail::fmt_tenths(buf, n, 0);
     return true;
   }
   const uint32_t real = real_rate_x100(s), total = total_rate_x100(s);
   if (real == 0 || total == 0)
     return false;
-  const unsigned r = detail::fps_round(real), t = detail::fps_round(total);
-  std::snprintf(buf, n, "%u", t > r ? t - r : 0u);
+  const unsigned r = detail::fps_tenths(real), t = detail::fps_tenths(total);
+  detail::fmt_tenths(buf, n, t > r ? t - r : 0u);
   return true;
 }
 
@@ -528,7 +563,7 @@ inline bool render_from_status(OnionSysStats *rec) {
 }
 
 /**
- * FG field text: "40 → 120 (x3 MVFG)" while frame generation is on,
+ * FG field text: "40.0 → 119.9 (x3 MVFG)" while frame generation is on,
  * "OFF" while the writer says it is off, "STARTING" while it is on but no
  * frame rate is known yet (the FG tool's own "FRAME GEN STARTING"). Parts the
  * writer did not know are left out. Always writes something for a fresh
@@ -551,14 +586,16 @@ inline void format_fg(const OnionSysStats &s, char *buf, size_t n) {
   /* Measured real= / total= first, base= / out= otherwise. */
   const uint32_t base_x100 = real_rate_x100(s);
   const uint32_t out_x100 = total_rate_x100(s);
-  const unsigned base = base_x100 ? detail::fps_round(base_x100) : 0;
-  const unsigned out = out_x100 ? detail::fps_round(out_x100) : 0;
+  /* One decimal, like FPS. */
+  const unsigned base = base_x100 ? detail::fps_tenths(base_x100) : 0;
+  const unsigned out = out_x100 ? detail::fps_tenths(out_x100) : 0;
   if (base && out)
-    put(std::snprintf(buf, n, "%u \xE2\x86\x92 %u", base, out));
+    put(std::snprintf(buf, n, "%u.%u \xE2\x86\x92 %u.%u", base / 10u,
+                      base % 10u, out / 10u, out % 10u));
   else if (out)
-    put(std::snprintf(buf, n, "%u", out));
+    put(detail::fmt_tenths(buf, n, out));
   else if (base)
-    put(std::snprintf(buf, n, "%u \xE2\x86\x92 ?", base));
+    put(std::snprintf(buf, n, "%u.%u \xE2\x86\x92 ?", base / 10u, base % 10u));
   else
     put(std::snprintf(buf, n, "STARTING"));
 

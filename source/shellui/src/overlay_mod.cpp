@@ -1045,7 +1045,6 @@ bool rebuild() {
   };
 
   bool groups_seen[of::kGroupCount] = {};
-  int group_count = 0;
   if (plan.layout == of::kLayoutFps) {
     plan.big_slot = add(Role::Big, of::kFps, 0, 0xFFFFFF, true);
     plan.unit_slot = add(Role::Label, of::kFps, 0, of::kGroupColors[0], false);
@@ -1058,7 +1057,6 @@ bool rebuild() {
       const int g = static_cast<int>(info.group);
       if (!groups_seen[g]) {
         groups_seen[g] = true;
-        ++group_count;
         if (plan.layout == of::kLayoutDetail)
           plan.header_slot[g] =
               add(Role::Header, -1, g, of::kGroupColors[g], false);
@@ -1068,9 +1066,22 @@ bool rebuild() {
       plan.value_slot[info.field] =
           add(Role::Value, info.field, g, 0xFFFFFF, false);
     }
-    if (plan.layout == of::kLayoutBar)
-      for (int i = 0; i + 1 < group_count; ++i)
+    /* One separator per break between cells. A cell ends where the group
+     * changes in draw order, so a group can make more than one cell (RENDER
+     * and UPS come after PWR): count the breaks, not the groups. */
+    if (plan.layout == of::kLayoutBar) {
+      int cells = 0, last = -1;
+      for (const of::Field f : of::kDisplayOrder.f) {
+        if (!of::has(plan.mask, f))
+          continue;
+        const int g = static_cast<int>(of::kFields[f].group);
+        if (g != last)
+          ++cells;
+        last = g;
+      }
+      for (int i = 0; i + 1 < cells; ++i)
         plan.sep_slots.push_back(add(Role::Sep, -1, -1, 0xBFBFBF, false));
+    }
   }
   if (static_cast<int>(plan.slots.size()) > kMaxSlots) {
     LOG_ERROR("overlay-mod: %zu slots exceed the limit", plan.slots.size());
@@ -1132,7 +1143,8 @@ void render(const ShellMetrics &metrics) {
   items.reserve(of::kFieldCount);
   char buf[96];
   uint32_t value_rgb[of::kFieldCount] = {};
-  for (const of::FieldInfo &info : of::kFields) {
+  for (const of::Field f : of::kDisplayOrder.f) {
+    const of::FieldInfo &info = of::kFields[f];
     if (!of::has(g_plan.mask, info.field))
       continue;
     if (field_text(info.field, src, buf, sizeof(buf), &value_rgb[info.field]))
