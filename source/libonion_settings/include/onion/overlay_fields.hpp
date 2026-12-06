@@ -85,6 +85,8 @@ enum Field : uint8_t {
   kFgReal,
   kFgGen,
   kHdr,
+  kGpuMs,
+  kPrims,
   kFieldCount
 };
 static_assert(kFieldCount <= 64, "field mask is a uint64_t");
@@ -165,6 +167,11 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
    * the picture it presents (hdr= of its status line). */
   {kFgGen,    "fg_gen",    "GEN",    "FRAME GEN",    Group::Perf, Source::Sys,     false},
   {kHdr,      "hdr",       "OUT",    "OUTPUT",       Group::Perf, Source::Sys,     false},
+  /* GPU time per frame and primitives sent per frame, from the FG tool's
+   * status line (gpu= gb= gfg= / prims= papx=), like UE's stat unit / stat
+   * rhi. Off by default. */
+  {kGpuMs,    "gpu_ms",    "GPU",    "GPU TIME",     Group::Perf, Source::Sys,     false},
+  {kPrims,    "prims",     "PRIM",   "PRIMS",        Group::Gpu,  Source::Sys,     false},
 };
 // clang-format on
 
@@ -188,15 +195,16 @@ struct DisplayOrder {
   Field f[kFieldCount];
 };
 namespace detail {
-constexpr bool is_fg_rate(Field f) {
-  return f == kFgTotal || f == kFgReal || f == kFgGen || f == kFg;
+constexpr bool is_moved(Field f) {
+  return f == kFgTotal || f == kFgReal || f == kFgGen || f == kFg ||
+         f == kGpuMs || f == kPrims;
 }
 constexpr DisplayOrder make_display_order() {
   DisplayOrder o{};
   int n = 0;
   for (int i = 0; i < kFieldCount; ++i) {
     const Field f = static_cast<Field>(i);
-    if (is_fg_rate(f))
+    if (is_moved(f))
       continue;
     o.f[n++] = f;
     if (f == kFt) {
@@ -204,6 +212,9 @@ constexpr DisplayOrder make_display_order() {
       o.f[n++] = kFgReal;
       o.f[n++] = kFgGen;
       o.f[n++] = kFg;
+      o.f[n++] = kGpuMs;
+    } else if (f == kDraws) {
+      o.f[n++] = kPrims;
     }
   }
   return o;
@@ -267,6 +278,11 @@ inline constexpr int kFanWarnPct = 70, kFanHotPct = 90;
 inline constexpr uint32_t level_rgb(int v, int warn, int hot) {
   return v >= hot ? kHotRgb : v >= warn ? kWarnRgb : 0u;
 }
+
+/** Fields whose numbers come from the FG tool's status line. */
+inline constexpr uint64_t kFgStatusFieldsMask =
+    bit(kFg) | bit(kUps) | bit(kFgTotal) | bit(kFgReal) | bit(kFgGen) |
+    bit(kHdr) | bit(kDraws) | bit(kGpuMs) | bit(kPrims);
 
 /** Fields of the Chỉ FPS layout (fixed). */
 inline constexpr uint64_t kFpsLayoutMask = bit(kFps) | bit(kFt);

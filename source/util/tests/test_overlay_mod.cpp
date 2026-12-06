@@ -154,7 +154,7 @@ int test_frame_stats_split_and_resync() {
 
 int test_stats_record_layout() {
   TEST_ASSERT_EQ_INT(128, static_cast<int>(sizeof(OnionFrameStats)));
-  TEST_ASSERT_EQ_INT(256, static_cast<int>(sizeof(OnionSysStats)));
+  TEST_ASSERT_EQ_INT(320, static_cast<int>(sizeof(OnionSysStats)));
   TEST_ASSERT_EQ_INT(0, static_cast<int>(offsetof(OnionSysStats, unix_ns) % 8));
   TEST_ASSERT_EQ_INT(
       0, static_cast<int>(offsetof(OnionSysStats, game_rss_bytes) % 8));

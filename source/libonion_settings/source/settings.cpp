@@ -1189,7 +1189,7 @@ std::string settings_serialize(const Settings &in) {
        "rss, threads, proc, pwr, fan, fan_thr, ptime, boots, pwrcause, ip, "
        "net, tid, appver, sdk, fw, model, uptime, kstuff, user, render, "
        "thr_cpu, game_cpu, draws, fg, ups, apu_w, gpu_mhz, fg_total, "
-       "fg_real, fg_gen, hdr\n";
+       "fg_real, fg_gen, hdr, gpu_ms, prims\n";
   b += "bar_fields=" + overlay_fields::serialize_mask(in.overlay_bar_fields) +
        "\n";
   b += "detail_fields=" +

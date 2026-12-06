@@ -28,6 +28,14 @@
 #include <onion/proc_query.h>
 #include <onion/ready.h>
 #include <onion/settings.hpp>
+
+/* The DRAWS field's first route, the onion_drawstat plugin loaded into the
+ * title, is off: the console's module loader refuses the plugin (0x8002000d,
+ * 12-04), every try is a ptrace into the game, and it hooks the same GOT slot
+ * the FSR4 module holds. DRAWS now comes from the FG tool's status line. */
+#ifndef ONION_DRAWSTAT_ROUTE
+#define ONION_DRAWSTAT_ROUTE 0
+#endif
 #include <ps5/kernel.h>
 
 #include <atomic>
@@ -880,14 +888,13 @@ void *sys_stats_thread(void *args) noexcept {
      * up; the file's own staleness rule hides the fields once it stops. Also
      * read for RENDER, whose first source it is (below). */
     bool fg_fresh = false;
-    if (of::has(mask, of::kFg) || of::has(mask, of::kUps) ||
-        of::has(mask, of::kFgTotal) || of::has(mask, of::kFgReal) ||
-        of::has(mask, of::kFgGen) || of::has(mask, of::kHdr) || want_render) {
+    if ((mask & of::kFgStatusFieldsMask) != 0 || want_render) {
       fg_fresh = onion::daemon::fg_status::probe(
           title_running ? std::string_view(title.tid) : std::string_view(),
           &rec);
+      /* DRAWS / PRIMS / GPU TIME too, each only when the line carried it. */
       if (fg_fresh)
-        bits |= ONION_SYS_FG;
+        bits |= ONION_SYS_FG | onion::fg_status::rstat_bits(rec);
     } else {
       onion::daemon::fg_status::field_off();
     }
@@ -947,9 +954,10 @@ void *sys_stats_thread(void *args) noexcept {
         onion::daemon::thread_cpu::probe(title.pid, &rec))
       bits |= ONION_SYS_THREAD_CPU;
 
+#if ONION_DRAWSTAT_ROUTE
     /* Draw calls per frame: counted inside the title by the
      * onion_drawstat plugin, which this call installs and loads on
-     * demand (daemon_draw_stat.cpp). */
+     * demand (daemon_draw_stat.cpp). Off at build time (top of file). */
     if (of::has(mask, of::kDraws) && title_running && title.pid > 0) {
       /* The title's age decides when the plugin may load (not before the
        * game has finished starting). ki_start sits in the SDK-sized prefix
@@ -970,6 +978,7 @@ void *sys_stats_thread(void *args) noexcept {
     } else if (!of::has(mask, of::kDraws)) {
       onion::daemon::draw_stat::field_off();
     }
+#endif
 
     if (of::has(mask, of::kProc) && count_processes(&rec.proc_count))
       bits |= ONION_SYS_PROC_COUNT;

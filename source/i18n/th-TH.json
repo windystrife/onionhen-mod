@@ -195,6 +195,8 @@
         "overlay.field.fg_real": "เฟรมจริงต่อวินาที",
         "overlay.field.fg_gen": "เฟรมที่สร้างต่อวินาที",
         "overlay.field.hdr": "ภาพเอาต์พุต (HDR 10 บิต / SDR 8 บิต)",
+        "overlay.field.gpu_ms": "เวลา GPU ต่อเฟรม",
+        "overlay.field.prims": "จำนวนพริมิทีฟต่อเฟรม (ก่อน culling)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

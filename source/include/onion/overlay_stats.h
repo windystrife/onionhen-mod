@@ -30,8 +30,10 @@ extern "C" {
 #define ONION_FRAME_STATS_BYTES 128
 #define ONION_FRAME_STATS_STALE_NS 2000000000ull /* 2 s */
 
-#define ONION_SYS_STATS_MAGIC 0x4F535953u /* 'OSYS' */
-#define ONION_SYS_STATS_BYTES 256
+/* 'OSY2': 320 bytes since the DRAWS / PRIMS / GPU TIME fields (12-06). A
+ * reader built for the 256-byte 'OSYS' record refuses this one. */
+#define ONION_SYS_STATS_MAGIC 0x4F535932u /* 'OSY2' */
+#define ONION_SYS_STATS_BYTES 320
 #define ONION_SYS_STATS_STALE_NS 4000000000ull /* 4 s */
 
 struct OnionFrameStats {
@@ -77,6 +79,8 @@ enum OnionSysStatsBit {
   ONION_SYS_DRAWS = 1u << 19,      /* draw_* (draw calls per frame) */
   ONION_SYS_FG = 1u << 20,         /* fg_* (frame-generation status file) */
   ONION_SYS_SENSORS = 1u << 21,    /* apu_w / gpu_mhz / sens_* (FG tool's sensor line) */
+  ONION_SYS_GPU_MS = 1u << 22,     /* gpu_ms_x100 / gpu_fg_ms_x100 / gpu_bound_pct */
+  ONION_SYS_PRIMS = 1u << 23,      /* prim_count / prim_apx_pct */
 };
 
 #define ONION_SYS_THR_TOP 3
@@ -119,12 +123,14 @@ struct OnionSysStats {
   uint16_t thr_count;                      /* threads measured */
   uint32_t thr_total_milli;                /* all title threads, cores x 1000 */
   char thr_name[ONION_SYS_THR_TOP][ONION_SYS_THR_NAME]; /* NUL-terminated */
-  /* Draw calls per frame, counted inside the title by the onion_drawstat
-   * plugin and divided by flips here (onion/draw_rate.hpp). */
+  /* Draw calls per frame: since 12-06 from draws= / dapx= of the FG tool's
+   * status line (draw_state 0x80, onion::fg_status::kDrawStateFgTool); the
+   * older onion_drawstat plugin route (low byte of its ONION_DRAWSTAT_* state)
+   * is off at build time. */
   uint32_t draw_calls;    /* draw packets per frame */
-  uint16_t draw_submits;  /* command buffers per frame */
+  uint16_t draw_submits;  /* command buffers per frame (0 from the FG tool) */
   uint8_t draw_multi_pct; /* share whose real count lives in GPU memory */
-  uint8_t draw_state;     /* low byte of the plugin's ONION_DRAWSTAT_* state */
+  uint8_t draw_state;
   /* Frame-generation status, from the line the FG tool writes to
    * /data/ps5-fg-status.txt (onion/fg_status.hpp). 0 = unknown throughout,
    * except fg_gens (0xFF). */
@@ -154,6 +160,14 @@ struct OnionSysStats {
   /* More of the status line. 0xFF = the writer did not say. */
   uint8_t fg_hdr;         /* 0 SDR 8-bit, 1 HDR 10-bit */
   uint8_t fg_ul;          /* resolution change: 0 none, 1 applying, 2 not applied */
+  /* PRIMS / GPU TIME, from prims= papx= gpu= gb= gfg= of the status line
+   * (stat-unit design, onionhen-mod/THIET-KE-STAT-UNIT-GTAVI.md 6.2). */
+  uint32_t prim_count;     /* primitives sent per frame, 0 = unknown */
+  uint16_t gpu_ms_x100;    /* GPU time per frame, ms x100, 0 = unknown */
+  uint16_t gpu_fg_ms_x100; /* of which the FG block, ms x100, 0 = unknown */
+  uint8_t gpu_bound_pct;   /* frames the GPU held back, %, 0xFF = unknown */
+  uint8_t prim_apx_pct;    /* draws whose primitives were guessed, %, 0xFF */
+  uint8_t reserved2[54];
 };
 
 static inline uint64_t onion_stats_realtime_ns(void) {
@@ -252,7 +266,9 @@ static_assert(sizeof(OnionFrameStats) == ONION_FRAME_STATS_BYTES,
 static_assert(offsetof(OnionFrameStats, unix_ns) == 16,
               "unix_ns must be 8-byte aligned");
 static_assert(sizeof(OnionSysStats) == ONION_SYS_STATS_BYTES,
-              "OnionSysStats must stay 256 bytes");
+              "OnionSysStats must stay 320 bytes");
+static_assert(offsetof(OnionSysStats, prim_count) == 256,
+              "the 12-06 fields start where the 256-byte record ended");
 static_assert(offsetof(OnionSysStats, game_rss_bytes) % 8 == 0,
               "game_rss_bytes must be 8-byte aligned");
 static_assert(offsetof(OnionSysStats, uptime_s) % 8 == 0,

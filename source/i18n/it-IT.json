@@ -195,6 +195,8 @@
         "overlay.field.fg_real": "Fotogrammi reali al secondo",
         "overlay.field.fg_gen": "Fotogrammi generati al secondo",
         "overlay.field.hdr": "Immagine in uscita (HDR 10 bit / SDR 8 bit)",
+        "overlay.field.gpu_ms": "Tempo GPU per fotogramma",
+        "overlay.field.prims": "Primitive per fotogramma (prima del culling)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

@@ -195,6 +195,8 @@
         "overlay.field.fg_real": "Cadre reale pe secundă",
         "overlay.field.fg_gen": "Cadre generate pe secundă",
         "overlay.field.hdr": "Imagine de ieșire (HDR 10 biți / SDR 8 biți)",
+        "overlay.field.gpu_ms": "Timp GPU pe cadru",
+        "overlay.field.prims": "Primitive pe cadru (înainte de culling)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

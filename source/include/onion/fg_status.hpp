@@ -31,6 +31,13 @@
  *   rout  size after upscaling, WxH
  *   hdr   0 SDR 8-bit, 1 HDR 10-bit (the picture the tool presents)
  *   ul    resolution change: 0 none, 1 applying, 2 not applied (restart)
+ *   draws draw packets per frame (median of 3 walks of a frame's chain)
+ *   dapx  % of draw packets whose real draw count is not sure
+ *   prims primitives sent per frame (before culling)
+ *   papx  % of draws whose primitive count was guessed
+ *   gpu   GPU time per frame, ms x100 (median over the last second)
+ *   gb    % of frames the GPU held back (GPU-bound)
+ *   gfg   time of the FG block inside it, ms x100
  *
  * The same tool writes a sensor line once a second to
  * /data/ps5-framegen-logs/ps5-fg-sensors.txt, from its own process:
@@ -96,7 +103,25 @@ struct Status {
   uint16_t rin_w = 0, rin_h = 0, rout_w = 0, rout_h = 0;
   int hdr = -1;        /* -1 unknown, 0 SDR, 1 HDR */
   int ul = -1;         /* -1 unknown, 0 none, 1 applying, 2 not applied */
+  /* DRAWS / PRIMS / GPU TIME. -1 unknown (also for a value past its cap). */
+  int64_t draws = -1;  /* <= kMaxDraws */
+  int dapx = -1;       /* % */
+  int64_t prims = -1;  /* <= kMaxPrims */
+  int papx = -1;       /* % */
+  int32_t gpu_x100 = -1; /* <= kMaxMsX100 */
+  int gb = -1;         /* % */
+  int32_t gfg_x100 = -1; /* <= kMaxMsX100 */
 };
+
+/* Caps from the stat-unit design (7): past them a value is "not known". */
+inline constexpr uint64_t kMaxDraws = 1000000u;
+inline constexpr uint64_t kMaxPrims = 4000000000u;
+inline constexpr uint64_t kMaxMsX100 = 100000u;
+/* OnionSysStats.draw_state for a draw count from the status line (the plugin
+ * route's states use the low 7 bits only). */
+inline constexpr uint8_t kDrawStateFgTool = 0x80;
+/* papx above this hides PRIMS: mostly guessed is not a number. */
+inline constexpr int kPrimsMaxApxPct = 50;
 
 /* OnionSysStats.fg_hdr / fg_ul / sens_* when not known. */
 inline constexpr uint8_t kByteUnknown = 0xFF;
@@ -209,6 +234,21 @@ inline void set_pair(Status *st, const char *k, size_t kn, const char *v,
   } else if (eq(k, kn, "ul")) {
     if (parse_u64(v, vn, &u) && u <= 2)
       st->ul = static_cast<int>(u);
+  } else if (eq(k, kn, "draws")) {
+    if (parse_u64(v, vn, &u) && u <= kMaxDraws)
+      st->draws = static_cast<int64_t>(u);
+  } else if (eq(k, kn, "prims")) {
+    if (parse_u64(v, vn, &u) && u <= kMaxPrims)
+      st->prims = static_cast<int64_t>(u);
+  } else if (eq(k, kn, "gpu") || eq(k, kn, "gfg")) {
+    if (parse_u64(v, vn, &u) && u <= kMaxMsX100)
+      (eq(k, kn, "gpu") ? st->gpu_x100 : st->gfg_x100) =
+          static_cast<int32_t>(u);
+  } else if (eq(k, kn, "dapx") || eq(k, kn, "papx") || eq(k, kn, "gb")) {
+    if (parse_u64(v, vn, &u) && u <= 100)
+      *(eq(k, kn, "dapx")   ? &st->dapx
+        : eq(k, kn, "papx") ? &st->papx
+                            : &st->gb) = static_cast<int>(u);
   }
 }
 
@@ -432,6 +472,44 @@ inline void fill(const Status &st, OnionSysStats *rec) {
   rec->fg_total_x100 = detail::clamp16(st.total_x100);
   rec->fg_hdr = st.hdr < 0 ? kByteUnknown : static_cast<uint8_t>(st.hdr);
   rec->fg_ul = st.ul < 0 ? kByteUnknown : static_cast<uint8_t>(st.ul);
+
+  /* DRAWS reuses the plugin route's fields (stat-unit design 6.2). */
+  if (st.draws >= 0) {
+    rec->draw_calls = static_cast<uint32_t>(st.draws);
+    rec->draw_submits = 0;
+    rec->draw_multi_pct = st.dapx >= 0 ? static_cast<uint8_t>(st.dapx) : 0;
+    rec->draw_state = kDrawStateFgTool;
+  } else {
+    rec->draw_calls = 0;
+    rec->draw_submits = 0;
+    rec->draw_multi_pct = 0;
+    rec->draw_state = 0;
+  }
+  rec->prim_count = st.prims > 0 && st.papx <= kPrimsMaxApxPct
+                        ? static_cast<uint32_t>(st.prims)
+                        : 0u;
+  rec->prim_apx_pct =
+      st.papx < 0 ? kByteUnknown : static_cast<uint8_t>(st.papx);
+  rec->gpu_ms_x100 =
+      st.gpu_x100 > 0 ? detail::clamp16(static_cast<uint32_t>(st.gpu_x100)) : 0;
+  rec->gpu_fg_ms_x100 =
+      st.gfg_x100 > 0 ? detail::clamp16(static_cast<uint32_t>(st.gfg_x100)) : 0;
+  rec->gpu_bound_pct = st.gb < 0 ? kByteUnknown : static_cast<uint8_t>(st.gb);
+}
+
+/**
+ * The valid bits a fresh line earns for DRAWS / PRIMS / GPU TIME, from what
+ * fill() wrote: each field shows only what the writer actually sent.
+ */
+inline uint32_t rstat_bits(const OnionSysStats &r) {
+  uint32_t b = 0;
+  if (r.draw_state == kDrawStateFgTool)
+    b |= ONION_SYS_DRAWS;
+  if (r.prim_count != 0)
+    b |= ONION_SYS_PRIMS;
+  if (r.gpu_ms_x100 != 0)
+    b |= ONION_SYS_GPU_MS;
+  return b;
 }
 
 namespace detail {
@@ -662,6 +740,51 @@ inline bool format_ups(const OnionSysStats &s, char *buf, size_t n) {
   if (len > 0 && ul[0])
     put(std::snprintf(buf + len, n - len, "%s", ul));
   return len > 0;
+}
+
+/**
+ * GPU TIME field text, as the stat-unit design shows it (3.4): "21.4ms" when
+ * the GPU held most frames back (the span is the GPU's time), "<21.4ms" when
+ * it did not (the span is only a ceiling), "21.4ms?" when the writer could not
+ * tell; " +3.6 FG" for the frame-generation block inside it. False while
+ * unknown.
+ */
+inline bool format_gpu_ms(const OnionSysStats &s, char *buf, size_t n) {
+  if (buf == nullptr || n == 0 || s.gpu_ms_x100 == 0)
+    return false;
+  const unsigned t = detail::fps_tenths(s.gpu_ms_x100);
+  const bool unknown = s.gpu_bound_pct == kByteUnknown;
+  const char *pre = !unknown && s.gpu_bound_pct < 50 ? "<" : "";
+  int k = std::snprintf(buf, n, "%s%u.%ums%s", pre, t / 10u, t % 10u,
+                        unknown ? "?" : "");
+  if (s.gpu_fg_ms_x100 != 0 && k > 0 && static_cast<size_t>(k) < n) {
+    const unsigned g = detail::fps_tenths(s.gpu_fg_ms_x100);
+    std::snprintf(buf + k, n - static_cast<size_t>(k), " +%u.%u FG", g / 10u,
+                  g % 10u);
+  }
+  return true;
+}
+
+/**
+ * PRIMS field text: "845", "845K", "2.35M"; a tilde when 5 % or more of the
+ * draws had their primitives guessed. False while unknown.
+ */
+inline bool format_prims(const OnionSysStats &s, char *buf, size_t n) {
+  if (buf == nullptr || n == 0 || s.prim_count == 0)
+    return false;
+  const char *apx =
+      s.prim_apx_pct != kByteUnknown && s.prim_apx_pct >= 5 ? "~" : "";
+  const uint64_t v = s.prim_count;
+  if (v < 1000u)
+    std::snprintf(buf, n, "%s%u", apx, static_cast<unsigned>(v));
+  else if (v < 999500u)
+    std::snprintf(buf, n, "%s%uK", apx, static_cast<unsigned>((v + 500u) / 1000u));
+  else {
+    const uint64_t h = (v + 5000u) / 10000u; /* hundredths of a million */
+    std::snprintf(buf, n, "%s%u.%02uM", apx, static_cast<unsigned>(h / 100u),
+                  static_cast<unsigned>(h % 100u));
+  }
+  return true;
 }
 
 } // namespace onion::fg_status

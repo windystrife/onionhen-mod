@@ -195,6 +195,8 @@
         "overlay.field.fg_real": "Πραγματικά καρέ ανά δευτερόλεπτο",
         "overlay.field.fg_gen": "Παραγόμενα καρέ ανά δευτερόλεπτο",
         "overlay.field.hdr": "Εικόνα εξόδου (HDR 10-bit / SDR 8-bit)",
+        "overlay.field.gpu_ms": "Χρόνος GPU ανά καρέ",
+        "overlay.field.prims": "Primitives ανά καρέ (πριν το culling)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

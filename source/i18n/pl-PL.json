@@ -195,6 +195,8 @@
         "overlay.field.fg_real": "Prawdziwe klatki na sekundę",
         "overlay.field.fg_gen": "Generowane klatki na sekundę",
         "overlay.field.hdr": "Obraz wyjściowy (HDR 10-bit / SDR 8-bit)",
+        "overlay.field.gpu_ms": "Czas GPU na klatkę",
+        "overlay.field.prims": "Prymitywy na klatkę (przed cullingiem)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

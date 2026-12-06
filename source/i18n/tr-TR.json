@@ -195,6 +195,8 @@
         "overlay.field.fg_real": "Saniyede gerçek kare",
         "overlay.field.fg_gen": "Saniyede üretilen kare",
         "overlay.field.hdr": "Çıkış görüntüsü (HDR 10 bit / SDR 8 bit)",
+        "overlay.field.gpu_ms": "Kare başına GPU süresi",
+        "overlay.field.prims": "Kare başına primitif (culling öncesi)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

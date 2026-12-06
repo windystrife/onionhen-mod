@@ -195,6 +195,8 @@
         "overlay.field.fg_real": "Реальні кадри за секунду",
         "overlay.field.fg_gen": "Згенеровані кадри за секунду",
         "overlay.field.hdr": "Вихідне зображення (HDR 10 біт / SDR 8 біт)",
+        "overlay.field.gpu_ms": "Час GPU на кадр",
+        "overlay.field.prims": "Примітиви на кадр (до відсікання)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

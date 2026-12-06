@@ -39,6 +39,7 @@ struct State {
   uint8_t last_ups = 0xFF;
   uint16_t last_rin_w = 0, last_rin_h = 0;
   int last_hdr = -2, last_ul = -2;
+  int last_rstat = -1; /* which of draws / prims / gpu the line carried */
 };
 
 State g_st;
@@ -214,6 +215,21 @@ bool probe(std::string_view title_id, OnionSysStats *rec) {
              static_cast<unsigned>(st.rout_h), st.hdr, st.ul,
              static_cast<unsigned long long>(st.seq));
   }
+  /* DRAWS / PRIMS / GPU TIME: one line when what the writer sends changes
+   * (an FSR4 build without them, its rstat switched off, the walk failing). */
+  const int rstat = (st.draws >= 0 ? 1 : 0) | (st.prims >= 0 ? 2 : 0) |
+                    (st.gpu_x100 >= 0 ? 4 : 0);
+  if (rstat != g_st.last_rstat) {
+    g_st.last_rstat = rstat;
+    LOG_INFO("fg-status: draws=%lld dapx=%d prims=%lld papx=%d gpu=%d gb=%d "
+             "gfg=%d (-1 = not sent): DRAWS %s, PRIMS %s, GPU TIME %s",
+             static_cast<long long>(st.draws), st.dapx,
+             static_cast<long long>(st.prims), st.papx,
+             static_cast<int>(st.gpu_x100), st.gb,
+             static_cast<int>(st.gfg_x100), (rstat & 1) ? "shown" : "hidden",
+             (rstat & 2) ? "shown" : "hidden",
+             (rstat & 4) ? "shown" : "hidden");
+  }
   fs::fill(st, rec);
   return true;
 }
@@ -308,6 +324,7 @@ void field_off() {
   g_st.last_ups = 0xFF;
   g_st.last_rin_w = g_st.last_rin_h = 0;
   g_st.last_hdr = g_st.last_ul = -2;
+  g_st.last_rstat = -1;
 }
 
 } // namespace onion::daemon::fg_status
