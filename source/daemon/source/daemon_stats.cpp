@@ -822,7 +822,9 @@ void *sys_stats_thread(void *args) noexcept {
      * up; the file's own staleness rule hides the fields once it stops. Also
      * read for RENDER, whose first source it is (below). */
     bool fg_fresh = false;
-    if (of::has(mask, of::kFg) || of::has(mask, of::kUps) || want_render) {
+    if (of::has(mask, of::kFg) || of::has(mask, of::kUps) ||
+        of::has(mask, of::kFgTotal) || of::has(mask, of::kFgReal) ||
+        want_render) {
       fg_fresh = onion::daemon::fg_status::probe(
           title_running ? std::string_view(title.tid) : std::string_view(),
           &rec);
@@ -853,6 +855,14 @@ void *sys_stats_thread(void *args) noexcept {
      * 720p pass. The vote stays the fallback (no file, stale, rin unknown). */
     if (want_render && fg_fresh && onion::fg_status::render_from_status(&rec))
       bits |= ONION_SYS_RENDER;
+
+    /* APU W / GPU MHz: the FG tool's sensor line (daemon_fg_status.cpp). */
+    if (of::has(mask, of::kApuW) || of::has(mask, of::kGpuMhz)) {
+      if (onion::daemon::fg_status::probe_sensors(&rec))
+        bits |= ONION_SYS_SENSORS;
+    } else {
+      onion::daemon::fg_status::sensors_off();
+    }
 
     /* Per-thread CPU time of the title (daemon_thread_cpu.cpp). */
     if ((of::has(mask, of::kThrCpu) || of::has(mask, of::kGameCpu)) &&

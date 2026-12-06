@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 OnionHEN Mod contributors — GPL-3.0-or-later.
  *
- * Frame-generation status for the FG / UPS overlay fields.
+ * Frame-generation status for the FG / UPS / FRAME / REAL overlay fields, and
+ * the FG tool's sensor line for APU W / GPU MHz.
  *
  * The frame-generation tool running in the title (mvfg, or anything else that
  * follows the same contract) writes one line of text about once a second to
@@ -20,11 +21,21 @@
  *   eng   lsfg | mvfg | fsr3
  *   gens  generated frames per real frame (2 = x3)
  *   base  game frame rate x100
- *   out   frame rate on screen x100
+ *   out   frame rate on screen x100 (may be base x (1 + gens), computed)
+ *   real  real frames per second x100, measured (preferred over base)
+ *   total frames shown per second x100, measured (preferred over out)
  *   hz    display refresh x100
  *   ups   off | taa | fsr4 | pssr
  *   rin   render size before upscaling, WxH
  *   rout  size after upscaling, WxH
+ *
+ * The same tool writes a sensor line once a second to
+ * /data/ps5-framegen-logs/ps5-fg-sensors.txt, from its own process:
+ *
+ *   t=1765000000 cpu_c=46 gpu_c=44 cpu_pct=13 gpu_mhz=900 fan_pct=10 power_w=121
+ *
+ * t is the unix time of the write (it plays the part of seq); -1 or "-" means
+ * not read. APU W comes from power_w, GPU MHz from gpu_mhz.
  *
  * The daemon reads the file (only reads it: nothing is injected into the
  * title for these fields) and copies the values into OnionSysStats; ShellUI
@@ -44,6 +55,8 @@ namespace onion::fg_status {
 
 inline constexpr const char *kPath = "/data/ps5-fg-status.txt";
 inline constexpr const char *kFileName = "ps5-fg-status.txt";
+inline constexpr const char *kSensorsPath =
+    "/data/ps5-framegen-logs/ps5-fg-sensors.txt";
 /* The writer runs about once a second; three seconds without a new seq, or a
  * file last written more than three seconds ago, means it has stopped. */
 inline constexpr uint64_t kStaleNs = 3ull * 1000000000ull;
@@ -72,8 +85,18 @@ struct Status {
   uint32_t base_x100 = 0; /* 0 = unknown, for all four rates and sizes */
   uint32_t out_x100 = 0;
   uint32_t hz_x100 = 0;
+  uint32_t real_x100 = 0; /* measured; 0 = the writer did not send it */
+  uint32_t total_x100 = 0;
   uint8_t ups = kUpsUnknown;
   uint16_t rin_w = 0, rin_h = 0, rout_w = 0, rout_h = 0;
+};
+
+/* One sensor line. -1 = not read. */
+struct Sensors {
+  bool have_t = false;
+  uint64_t t = 0;
+  int cpu_c = -1, gpu_c = -1, cpu_pct = -1, gpu_mhz = -1, fan_pct = -1,
+      power_w = -1;
 };
 
 namespace detail {
@@ -150,12 +173,15 @@ inline void set_pair(Status *st, const char *k, size_t kn, const char *v,
   } else if (eq(k, kn, "gens")) {
     if (parse_u64(v, vn, &u) && u <= 15)
       st->gens = static_cast<int>(u);
-  } else if (eq(k, kn, "base") || eq(k, kn, "out") || eq(k, kn, "hz")) {
+  } else if (eq(k, kn, "base") || eq(k, kn, "out") || eq(k, kn, "hz") ||
+             eq(k, kn, "real") || eq(k, kn, "total")) {
     if (!parse_u64(v, vn, &u) || u > 100000u) /* 1000 fps x100 */
       return;
-    uint32_t *dst = eq(k, kn, "base")  ? &st->base_x100
-                    : eq(k, kn, "out") ? &st->out_x100
-                                       : &st->hz_x100;
+    uint32_t *dst = eq(k, kn, "base")   ? &st->base_x100
+                    : eq(k, kn, "out")  ? &st->out_x100
+                    : eq(k, kn, "hz")   ? &st->hz_x100
+                    : eq(k, kn, "real") ? &st->real_x100
+                                        : &st->total_x100;
     *dst = static_cast<uint32_t>(u);
   } else if (eq(k, kn, "ups")) {
     st->ups = eq(v, vn, "off")    ? kUpsOff
@@ -167,6 +193,71 @@ inline void set_pair(Status *st, const char *k, size_t kn, const char *v,
     (void)parse_size(v, vn, &st->rin_w, &st->rin_h);
   } else if (eq(k, kn, "rout")) {
     (void)parse_size(v, vn, &st->rout_w, &st->rout_h);
+  }
+}
+
+/* A whole number, or a decimal rounded to one ("121.6" -> 122). Anything
+ * else (negative, "-", garbage) is "not read". */
+inline bool parse_whole(const char *s, size_t n, uint64_t *out) {
+  size_t dot = 0;
+  while (dot < n && s[dot] != '.')
+    ++dot;
+  uint64_t whole = 0;
+  if (!parse_u64(s, dot, &whole))
+    return false;
+  if (dot < n) {
+    uint64_t frac = 0;
+    if (dot + 1 >= n || !parse_u64(s + dot + 1, n - dot - 1, &frac))
+      return false;
+    if (s[dot + 1] >= '5')
+      ++whole;
+  }
+  *out = whole;
+  return true;
+}
+
+inline void set_sensor(Sensors *st, const char *k, size_t kn, const char *v,
+                       size_t vn) {
+  uint64_t u = 0;
+  if (eq(k, kn, "t")) {
+    if (parse_u64(v, vn, &u)) {
+      st->t = u;
+      st->have_t = true;
+    }
+    return;
+  }
+  int *dst = eq(k, kn, "cpu_c")     ? &st->cpu_c
+             : eq(k, kn, "gpu_c")   ? &st->gpu_c
+             : eq(k, kn, "cpu_pct") ? &st->cpu_pct
+             : eq(k, kn, "gpu_mhz") ? &st->gpu_mhz
+             : eq(k, kn, "fan_pct") ? &st->fan_pct
+             : eq(k, kn, "power_w") ? &st->power_w
+                                    : nullptr;
+  if (dst != nullptr && parse_whole(v, vn, &u) && u <= 60000u)
+    *dst = static_cast<int>(u);
+}
+
+/* Calls fn(key, key_len, value, value_len) for each key=value token of the
+ * first line of @text. Tokens without '=' or with an empty key are skipped. */
+template <typename F>
+inline void for_each_pair(const char *text, size_t len, F &&fn) {
+  size_t i = 0;
+  while (i < len && text[i] != '\n') {
+    while (i < len && text[i] != '\n' && is_space(text[i]))
+      ++i;
+    const size_t start = i;
+    while (i < len && !is_space(text[i]) && text[i] != '\0')
+      ++i;
+    if (i < len && text[i] == '\0')
+      break;
+    if (i == start)
+      continue;
+    size_t eqpos = start;
+    while (eqpos < i && text[eqpos] != '=')
+      ++eqpos;
+    if (eqpos == start || eqpos == i)
+      continue; /* not key=value */
+    fn(text + start, eqpos - start, text + eqpos + 1, i - eqpos - 1);
   }
 }
 
@@ -227,27 +318,29 @@ inline bool parse(const char *text, size_t len, Status *out) {
   if (text == nullptr || out == nullptr)
     return false;
   Status st{};
-  size_t i = 0;
-  while (i < len && text[i] != '\n') {
-    while (i < len && text[i] != '\n' && detail::is_space(text[i]))
-      ++i;
-    const size_t start = i;
-    while (i < len && !detail::is_space(text[i]) && text[i] != '\0')
-      ++i;
-    if (i < len && text[i] == '\0')
-      break;
-    const size_t tok = i - start;
-    if (tok == 0)
-      continue;
-    size_t eqpos = start;
-    while (eqpos < i && text[eqpos] != '=')
-      ++eqpos;
-    if (eqpos == start || eqpos == i)
-      continue; /* not key=value */
-    detail::set_pair(&st, text + start, eqpos - start, text + eqpos + 1,
-                     i - eqpos - 1);
-  }
+  detail::for_each_pair(text, len,
+                        [&](const char *k, size_t kn, const char *v, size_t vn) {
+                          detail::set_pair(&st, k, kn, v, vn);
+                        });
   if (st.fg < 0 || (st.have_v && st.v == 0))
+    return false;
+  *out = st;
+  return true;
+}
+
+/**
+ * Parses a sensor line. Returns true when it carries APU W or GPU MHz (the
+ * two values the overlay shows); the others are parsed for the log.
+ */
+inline bool parse_sensors(const char *text, size_t len, Sensors *out) {
+  if (text == nullptr || out == nullptr)
+    return false;
+  Sensors st{};
+  detail::for_each_pair(text, len,
+                        [&](const char *k, size_t kn, const char *v, size_t vn) {
+                          detail::set_sensor(&st, k, kn, v, vn);
+                        });
+  if (st.power_w <= 0 && st.gpu_mhz <= 0)
     return false;
   *out = st;
   return true;
@@ -269,16 +362,24 @@ public:
    * Returns true when the line may be shown.
    */
   bool on_read(uint64_t now_ns, uint64_t age_ns, const Status &st) {
-    if (!seen_ || st.have_seq != have_seq_ || st.seq != seq_) {
+    return on_read(now_ns, age_ns, st.have_seq, st.seq);
+  }
+  /* The sensor line: its write time t moves once a second like a seq. */
+  bool on_read(uint64_t now_ns, uint64_t age_ns, const Sensors &st) {
+    return on_read(now_ns, age_ns, st.have_t, st.t);
+  }
+
+  bool on_read(uint64_t now_ns, uint64_t age_ns, bool have_seq, uint64_t seq) {
+    if (!seen_ || have_seq != have_seq_ || seq != seq_) {
       seen_ = true;
-      have_seq_ = st.have_seq;
-      seq_ = st.seq;
+      have_seq_ = have_seq;
+      seq_ = seq;
       changed_ns_ = now_ns;
     }
     if (age_ns > kStaleNs)
       return false;
     /* No seq at all: the mtime alone decides. */
-    if (!st.have_seq)
+    if (!have_seq)
       return true;
     return now_ns - changed_ns_ <= kStaleNs;
   }
@@ -303,6 +404,57 @@ inline void fill(const Status &st, OnionSysStats *rec) {
   rec->fg_rin_h = st.rin_h;
   rec->fg_rout_w = st.rout_w;
   rec->fg_rout_h = st.rout_h;
+  rec->fg_real_x100 = detail::clamp16(st.real_x100);
+  rec->fg_total_x100 = detail::clamp16(st.total_x100);
+}
+
+/** Copies a parsed, fresh sensor line into the record (0 = not read). */
+inline void fill_sensors(const Sensors &st, OnionSysStats *rec) {
+  rec->apu_w = st.power_w > 0 ? detail::clamp16(static_cast<uint32_t>(st.power_w))
+                              : static_cast<uint16_t>(0);
+  rec->gpu_mhz = st.gpu_mhz > 0
+                     ? detail::clamp16(static_cast<uint32_t>(st.gpu_mhz))
+                     : static_cast<uint16_t>(0);
+}
+
+/**
+ * Real and shown frame rates (x100): the measured real= / total= when the
+ * writer sends them, else base= / out= (out may be computed, not measured).
+ * 0 = unknown.
+ */
+inline uint32_t real_rate_x100(const OnionSysStats &s) {
+  return s.fg_real_x100 ? s.fg_real_x100 : s.fg_base_x100;
+}
+inline uint32_t total_rate_x100(const OnionSysStats &s) {
+  return s.fg_total_x100 ? s.fg_total_x100 : s.fg_out_x100;
+}
+
+/** FRAME (total = true) / REAL field text: "69", false while unknown. */
+inline bool format_frames(const OnionSysStats &s, bool total, char *buf,
+                          size_t n) {
+  if (buf == nullptr || n == 0)
+    return false;
+  const uint32_t v = total ? total_rate_x100(s) : real_rate_x100(s);
+  if (v == 0)
+    return false;
+  std::snprintf(buf, n, "%u", detail::fps_round(v));
+  return true;
+}
+
+/** APU W field text: "121W", false while not read. */
+inline bool format_apu_w(const OnionSysStats &s, char *buf, size_t n) {
+  if (buf == nullptr || n == 0 || s.apu_w == 0)
+    return false;
+  std::snprintf(buf, n, "%uW", static_cast<unsigned>(s.apu_w));
+  return true;
+}
+
+/** GPU MHz field text: "900MHz", false while not read. */
+inline bool format_gpu_mhz(const OnionSysStats &s, char *buf, size_t n) {
+  if (buf == nullptr || n == 0 || s.gpu_mhz == 0)
+    return false;
+  std::snprintf(buf, n, "%uMHz", static_cast<unsigned>(s.gpu_mhz));
+  return true;
 }
 
 /**
@@ -337,8 +489,11 @@ inline void format_fg(const OnionSysStats &s, char *buf, size_t n) {
       len = len + static_cast<size_t>(k) >= n ? n - 1
                                                : len + static_cast<size_t>(k);
   };
-  const unsigned base = s.fg_base_x100 ? detail::fps_round(s.fg_base_x100) : 0;
-  const unsigned out = s.fg_out_x100 ? detail::fps_round(s.fg_out_x100) : 0;
+  /* Measured real= / total= first, base= / out= otherwise. */
+  const uint32_t base_x100 = real_rate_x100(s);
+  const uint32_t out_x100 = total_rate_x100(s);
+  const unsigned base = base_x100 ? detail::fps_round(base_x100) : 0;
+  const unsigned out = out_x100 ? detail::fps_round(out_x100) : 0;
   if (base && out)
     put(std::snprintf(buf, n, "%u \xE2\x86\x92 %u", base, out));
   else if (out)
@@ -349,9 +504,8 @@ inline void format_fg(const OnionSysStats &s, char *buf, size_t n) {
   unsigned mult = 0;
   if (s.fg_gens != kGensUnknown)
     mult = static_cast<unsigned>(s.fg_gens) + 1u;
-  else if (s.fg_base_x100 && s.fg_out_x100)
-    mult = (static_cast<unsigned>(s.fg_out_x100) + s.fg_base_x100 / 2u) /
-           s.fg_base_x100;
+  else if (base_x100 && out_x100)
+    mult = (out_x100 + base_x100 / 2u) / base_x100;
   const char *eng = detail::engine_name(s.fg_eng);
 
   if (mult == 0 && eng == nullptr) {

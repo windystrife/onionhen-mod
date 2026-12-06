@@ -76,6 +76,7 @@ enum OnionSysStatsBit {
   ONION_SYS_THREAD_CPU = 1u << 18, /* thr_* (per-thread CPU time of the title) */
   ONION_SYS_DRAWS = 1u << 19,      /* draw_* (draw calls per frame) */
   ONION_SYS_FG = 1u << 20,         /* fg_* (frame-generation status file) */
+  ONION_SYS_SENSORS = 1u << 21,    /* apu_w / gpu_mhz (FG tool's sensor line) */
 };
 
 #define ONION_SYS_THR_TOP 3
@@ -138,7 +139,13 @@ struct OnionSysStats {
   uint16_t fg_rin_h;
   uint16_t fg_rout_w;     /* size after upscaling */
   uint16_t fg_rout_h;
-  uint8_t reserved[14];
+  uint16_t fg_real_x100;  /* real frames/s x100, measured (0 = not sent) */
+  uint16_t fg_total_x100; /* frames shown/s x100, measured (0 = not sent) */
+  /* The FG tool's sensor line (/data/ps5-framegen-logs/ps5-fg-sensors.txt).
+   * 0 = not read. */
+  uint16_t apu_w;         /* APU power, W */
+  uint16_t gpu_mhz;       /* GPU clock, MHz */
+  uint8_t reserved[6];
 };
 
 static inline uint64_t onion_stats_realtime_ns(void) {

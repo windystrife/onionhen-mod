@@ -79,6 +79,10 @@ enum Field : uint8_t {
   kDraws,
   kFg,
   kUps,
+  kApuW,
+  kGpuMhz,
+  kFgTotal,
+  kFgReal,
   kFieldCount
 };
 static_assert(kFieldCount <= 64, "field mask is a uint64_t");
@@ -148,6 +152,13 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
    * in /data/ps5-fg-status.txt (onion/fg_status.hpp, daemon_fg_status.cpp). */
   {kFg,       "fg",        "FG",     "FG",           Group::Perf, Source::Sys,     false},
   {kUps,      "ups",       "UPS",    "UPSCALE",      Group::Perf, Source::Sys,     false},
+  /* From the FG tool's sensor line (/data/ps5-framegen-logs/ps5-fg-sensors.txt)
+   * and the measured real= / total= of its status line (out= / base= when the
+   * tool does not send them). */
+  {kApuW,     "apu_w",     "APU",    "APU POWER",    Group::Pwr,  Source::Sys,     false},
+  {kGpuMhz,   "gpu_mhz",   "GPU",    "GPU CLOCK",    Group::Gpu,  Source::Sys,     true},
+  {kFgTotal,  "fg_total",  "FRAME",  "FRAME TOTAL",  Group::Perf, Source::Sys,     false},
+  {kFgReal,   "fg_real",   "REAL",   "FRAME REAL",   Group::Perf, Source::Sys,     false},
 };
 // clang-format on
 
@@ -191,7 +202,9 @@ inline constexpr uint64_t kDefaultDetailMask =
     bit(kStutter) | bit(kVsync) | bit(kFpsSrc) | bit(kRes) | bit(kCpuTemp) |
     bit(kCpuUsage) | bit(kGpuTemp) | bit(kVram) | bit(kRam) | bit(kRss) |
     bit(kPwr) | bit(kFan) | bit(kNet) | bit(kTid) | bit(kAppVer) | bit(kFw) |
-    bit(kUptime) | bit(kRender) | bit(kFg) | bit(kUps);
+    bit(kUptime) | bit(kRender) | bit(kFg) | bit(kUps) |
+    /* Shown only while the FG tool writes its files. */
+    bit(kApuW) | bit(kGpuMhz) | bit(kFgTotal) | bit(kFgReal);
 
 /** Fields of the Chỉ FPS layout (fixed). */
 inline constexpr uint64_t kFpsLayoutMask = bit(kFps) | bit(kFt);

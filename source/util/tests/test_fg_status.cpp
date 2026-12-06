@@ -268,6 +268,89 @@ int test_render_from_status(void) {
   return 0;
 }
 
+/* The sensor line ps5-fg F4r9 writes (12-06). */
+int test_sensor_line(void) {
+  fs::Sensors st;
+  TEST_ASSERT_TRUE(fs::parse_sensors(
+      "t=1765000000 cpu_c=46 gpu_c=44 cpu_pct=13 gpu_mhz=900 fan_pct=10 "
+      "power_w=121\n",
+      std::strlen("t=1765000000 cpu_c=46 gpu_c=44 cpu_pct=13 gpu_mhz=900 "
+                  "fan_pct=10 power_w=121\n"),
+      &st));
+  TEST_ASSERT_TRUE(st.have_t);
+  TEST_ASSERT_EQ_U64(1765000000ull, st.t);
+  TEST_ASSERT_EQ_INT(121, st.power_w);
+  TEST_ASSERT_EQ_INT(900, st.gpu_mhz);
+  TEST_ASSERT_EQ_INT(46, st.cpu_c);
+
+  OnionSysStats r;
+  std::memset(&r, 0, sizeof(r));
+  fs::fill_sensors(st, &r);
+  char buf[32];
+  TEST_ASSERT_TRUE(fs::format_apu_w(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("121W", buf);
+  TEST_ASSERT_TRUE(fs::format_gpu_mhz(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("900MHz", buf);
+
+  /* -1 = not read: that value hides, the other one stays. */
+  const char *half = "t=5 gpu_mhz=-1 power_w=118.6 future=1";
+  TEST_ASSERT_TRUE(fs::parse_sensors(half, std::strlen(half), &st));
+  TEST_ASSERT_EQ_INT(-1, st.gpu_mhz);
+  TEST_ASSERT_EQ_INT(119, st.power_w); /* decimals round */
+  std::memset(&r, 0, sizeof(r));
+  fs::fill_sensors(st, &r);
+  TEST_ASSERT_TRUE(!fs::format_gpu_mhz(r, buf, sizeof(buf)));
+  TEST_ASSERT_TRUE(fs::format_apu_w(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("119W", buf);
+
+  /* Neither value read: not a usable line. */
+  const char *none = "t=6 gpu_mhz=-1 power_w=- cpu_c=40";
+  TEST_ASSERT_TRUE(!fs::parse_sensors(none, std::strlen(none), &st));
+
+  /* t moves once a second and plays the part of seq. */
+  fs::Freshness f;
+  fs::Sensors a;
+  a.power_w = 120;
+  a.have_t = true;
+  a.t = 100;
+  TEST_ASSERT_TRUE(f.on_read(10 * kSec, 0, a));
+  TEST_ASSERT_TRUE(f.on_read(13 * kSec, 0, a));
+  TEST_ASSERT_TRUE(!f.on_read(13 * kSec + 1, 0, a)); /* payload stopped */
+  a.t = 104;
+  TEST_ASSERT_TRUE(f.on_read(14 * kSec, 0, a));
+  return 0;
+}
+
+/* FRAME / REAL: measured total= / real= first, out= / base= otherwise. */
+int test_frames_prefer_measured(void) {
+  char buf[48];
+  /* Today's F4r9 line: out is base x 2, computed. */
+  OnionSysStats r = rec_from("v=1 seq=530 fg=1 eng=mvfg gens=1 base=3954 "
+                             "out=7908 hz=11988 ups=fsr4 rin=1920x1080 "
+                             "rout=2560x1440");
+  TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("79", buf);
+  TEST_ASSERT_TRUE(fs::format_frames(r, false, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("40", buf);
+
+  /* The next FSR4 build adds the banner's measured counters. */
+  r = rec_from("v=1 seq=531 fg=1 eng=mvfg gens=1 base=3954 out=7908 "
+               "real=3900 total=6900 hz=11988 ups=fsr4 rin=1920x1080 "
+               "rout=2560x1440");
+  TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("69", buf);
+  TEST_ASSERT_TRUE(fs::format_frames(r, false, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("39", buf);
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("39 \xE2\x86\x92 69 (x2 MVFG)", buf);
+
+  /* Nothing known: hidden. */
+  r = rec_from("v=1 seq=1 fg=0");
+  TEST_ASSERT_TRUE(!fs::format_frames(r, true, buf, sizeof(buf)));
+  TEST_ASSERT_TRUE(!fs::format_frames(r, false, buf, sizeof(buf)));
+  return 0;
+}
+
 int test_record_layout_and_fields(void) {
   TEST_ASSERT_EQ_INT(ONION_SYS_STATS_BYTES,
                      static_cast<int>(sizeof(OnionSysStats)));
@@ -281,6 +364,13 @@ int test_record_layout_and_fields(void) {
   TEST_ASSERT_TRUE(of::has(of::kDefaultBarMask, of::kFg));
   TEST_ASSERT_TRUE(!of::has(of::kDefaultBarMask, of::kUps));
   TEST_ASSERT_TRUE(of::has(of::kDefaultDetailMask, of::kFg));
+  TEST_ASSERT_STREQ("apu_w", of::kFields[of::kApuW].id);
+  TEST_ASSERT_STREQ("gpu_mhz", of::kFields[of::kGpuMhz].id);
+  TEST_ASSERT_STREQ("fg_total", of::kFields[of::kFgTotal].id);
+  TEST_ASSERT_STREQ("fg_real", of::kFields[of::kFgReal].id);
+  /* The bar layout stays as it was; the detail layout shows them. */
+  TEST_ASSERT_TRUE(!of::has(of::kDefaultBarMask, of::kApuW));
+  TEST_ASSERT_TRUE(of::has(of::kDefaultDetailMask, of::kFgReal));
   return 0;
 }
 
@@ -305,6 +395,9 @@ extern "C" int test_fg_status_suite(void) {
   failures += onion_test_run("fg_status.mvfg_f2_line", test_mvfg_f2_line);
   failures +=
       onion_test_run("fg_status.render_from_status", test_render_from_status);
+  failures += onion_test_run("fg_status.sensor_line", test_sensor_line);
+  failures += onion_test_run("fg_status.frames_prefer_measured",
+                             test_frames_prefer_measured);
   failures +=
       onion_test_run("fg_status.layout", test_record_layout_and_fields);
   return failures;

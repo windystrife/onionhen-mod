@@ -42,6 +42,14 @@ struct State {
 
 State g_st;
 
+struct SensorState {
+  fs::Freshness fresh;
+  Seen seen = Seen::None;
+  bool logged_values = false;
+};
+
+SensorState g_sens;
+
 uint64_t clock_ns(clockid_t id) {
   struct timespec ts {};
   if (clock_gettime(id, &ts) != 0)
@@ -204,6 +212,85 @@ bool probe(std::string_view title_id, OnionSysStats *rec) {
   }
   fs::fill(st, rec);
   return true;
+}
+
+bool probe_sensors(OnionSysStats *rec) {
+  if (rec == nullptr)
+    return false;
+  static const std::string kPath = fs::kSensorsPath;
+  auto note_sens = [](Seen now, const char *why) {
+    if (now == g_sens.seen)
+      return;
+    g_sens.seen = now;
+    if (now != Seen::Fresh)
+      g_sens.logged_values = false;
+    switch (now) {
+    case Seen::Missing:
+      LOG_INFO("fg-sensors: no %s: APU W / GPU MHz hidden", fs::kSensorsPath);
+      break;
+    case Seen::Unparsed:
+      LOG_INFO("fg-sensors: %s has no power_w / gpu_mhz (%s)",
+               fs::kSensorsPath, why);
+      break;
+    case Seen::Stale:
+      LOG_INFO("fg-sensors: %s is stale (%s): APU W / GPU MHz hidden",
+               fs::kSensorsPath, why);
+      break;
+    case Seen::Fresh:
+      LOG_INFO("fg-sensors: reading %s", fs::kSensorsPath);
+      break;
+    default:
+      break;
+    }
+  };
+
+  Candidate c;
+  if (!stat_file(kPath, &c)) {
+    g_sens.fresh.reset();
+    note_sens(Seen::Missing, nullptr);
+    return false;
+  }
+  char buf[fs::kMaxBytes];
+  size_t len = 0;
+  fs::Sensors st;
+  if (!read_line(kPath, buf, sizeof(buf), &len)) {
+    note_sens(Seen::Unparsed, "could not read it");
+    return false;
+  }
+  if (!fs::parse_sensors(buf, len, &st)) {
+    note_sens(Seen::Unparsed, "both -1 or missing");
+    return false;
+  }
+  const uint64_t now_ns = clock_ns(CLOCK_MONOTONIC);
+  const uint64_t real_ns = clock_ns(CLOCK_REALTIME);
+  const uint64_t age_ns = real_ns > c.mtime_ns ? real_ns - c.mtime_ns : 0;
+  if (!g_sens.fresh.on_read(now_ns, age_ns, st)) {
+    char why[64];
+    if (age_ns > fs::kStaleNs)
+      std::snprintf(why, sizeof(why), "written %llus ago",
+                    static_cast<unsigned long long>(age_ns / kSec));
+    else
+      std::snprintf(why, sizeof(why), "t=%llu not moving",
+                    static_cast<unsigned long long>(st.t));
+    note_sens(Seen::Stale, why);
+    return false;
+  }
+  note_sens(Seen::Fresh, nullptr);
+  if (!g_sens.logged_values) {
+    g_sens.logged_values = true;
+    LOG_INFO("fg-sensors: power_w=%d gpu_mhz=%d cpu_c=%d gpu_c=%d cpu_pct=%d "
+             "fan_pct=%d t=%llu",
+             st.power_w, st.gpu_mhz, st.cpu_c, st.gpu_c, st.cpu_pct,
+             st.fan_pct, static_cast<unsigned long long>(st.t));
+  }
+  fs::fill_sensors(st, rec);
+  return true;
+}
+
+void sensors_off() {
+  g_sens.fresh.reset();
+  g_sens.seen = Seen::None;
+  g_sens.logged_values = false;
 }
 
 void field_off() {

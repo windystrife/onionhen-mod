@@ -21,7 +21,18 @@ namespace onion::daemon::fg_status {
  */
 bool probe(std::string_view title_id, OnionSysStats *rec);
 
-/** FG, UPS and RENDER are all off: forget the staleness state. */
+/** FG, UPS, FRAME, REAL and RENDER are all off: forget the staleness state. */
 void field_off();
+
+/**
+ * APU W / GPU MHz: reads the FG tool's sensor line
+ * (/data/ps5-framegen-logs/ps5-fg-sensors.txt) and fills rec->apu_w /
+ * rec->gpu_mhz when it parses and is fresh (written in the last 3 s, its t
+ * still moving). Call it about once a second.
+ */
+bool probe_sensors(OnionSysStats *rec);
+
+/** APU W and GPU MHz are both off. */
+void sensors_off();
 
 } // namespace onion::daemon::fg_status

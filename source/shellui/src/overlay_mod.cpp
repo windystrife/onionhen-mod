@@ -358,6 +358,21 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
     if (!sys_has(s, ONION_SYS_FG))
       return false;
     return onion::fg_status::format_ups(s.sys, buf, n);
+  case of::kFgTotal:
+  case of::kFgReal:
+    /* Frames shown / real frames per second, from the same file. */
+    if (!sys_has(s, ONION_SYS_FG))
+      return false;
+    return onion::fg_status::format_frames(s.sys, f == of::kFgTotal, buf, n);
+  case of::kApuW:
+    /* "121W", from the FG tool's sensor line. */
+    if (!sys_has(s, ONION_SYS_SENSORS))
+      return false;
+    return onion::fg_status::format_apu_w(s.sys, buf, n);
+  case of::kGpuMhz:
+    if (!sys_has(s, ONION_SYS_SENSORS))
+      return false;
+    return onion::fg_status::format_gpu_mhz(s.sys, buf, n);
   case of::kCpuTemp:
     if (!m.cpu_temp_ok)
       return false;
