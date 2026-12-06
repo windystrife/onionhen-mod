@@ -394,6 +394,40 @@ int test_gen_and_hdr(void) {
   return 0;
 }
 
+/* The line FSR4 build F4s2 writes (fork 5a2cda9, 12-06): real= / total= while
+ * frame generation presents, hdr= and ul= always. Run A on the console read
+ * real=6040 total=11982. */
+int test_f4s2_line(void) {
+  char buf[48];
+  OnionSysStats r = rec_from("v=1 seq=77 fg=1 eng=mvfg gens=1 base=6040 "
+                             "out=12080 real=6040 total=11982 hz=11988 hdr=0 "
+                             "ul=0 ups=fsr4 rin=1920x1080 rout=2560x1440\n");
+  fs::format_fg(r, buf, sizeof(buf));
+  TEST_ASSERT_STREQ("60 \xE2\x86\x92 120 (x2 MVFG)", buf);
+  TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("120", buf);
+  TEST_ASSERT_TRUE(fs::format_frames(r, false, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("60", buf);
+  TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("60", buf);
+  TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("SDR 8-BIT", buf);
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p", buf);
+
+  /* Switching to 1440p in its menu, HDR on, FG not presenting (no real= /
+   * total=: out= / base= stand in). */
+  r = rec_from("v=1 seq=78 fg=1 eng=mvfg gens=1 base=4000 out=8000 hz=11988 "
+               "hdr=1 ul=1 ups=fsr4 rin=1920x1080 rout=2560x1440");
+  TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("HDR 10-BIT", buf);
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p (APPLYING)", buf);
+  TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("80", buf);
+  return 0;
+}
+
 /* ul=: the FG tool's "APPLYING CHANGES" / "CHANGE NOT APPLIED" banner. */
 int test_ups_apply_state(void) {
   char buf[48];
@@ -496,6 +530,7 @@ extern "C" int test_fg_status_suite(void) {
   failures += onion_test_run("fg_status.frames_prefer_measured",
                              test_frames_prefer_measured);
   failures += onion_test_run("fg_status.gen_and_hdr", test_gen_and_hdr);
+  failures += onion_test_run("fg_status.f4s2_line", test_f4s2_line);
   failures += onion_test_run("fg_status.ups_apply_state", test_ups_apply_state);
   failures += onion_test_run("fg_status.level_colours", test_level_colours);
   failures +=
