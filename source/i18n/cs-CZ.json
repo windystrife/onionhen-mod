@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "Takt GPU (MHz)",
         "overlay.field.fg_total": "Zobrazené snímky za sekundu (skutečné + generované)",
         "overlay.field.fg_real": "Skutečné snímky za sekundu",
+        "overlay.field.fg_gen": "Generované snímky za sekundu",
+        "overlay.field.hdr": "Výstupní obraz (HDR 10bit / SDR 8bit)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

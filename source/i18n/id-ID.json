@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "Clock GPU (MHz)",
         "overlay.field.fg_total": "Frame yang ditampilkan per detik (asli + dihasilkan)",
         "overlay.field.fg_real": "Frame asli per detik",
+        "overlay.field.fg_gen": "Frame yang dihasilkan per detik",
+        "overlay.field.hdr": "Gambar keluaran (HDR 10-bit / SDR 8-bit)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

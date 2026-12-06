@@ -1,7 +1,8 @@
 /* Copyright (C) 2026 OnionHEN Mod contributors — GPL-3.0-or-later.
  *
- * Frame-generation status for the FG / UPS / FRAME / REAL overlay fields, and
- * the FG tool's sensor line for APU W / GPU MHz.
+ * Frame-generation status for the FG / UPS / FRAME / REAL / GEN / HDR overlay
+ * fields, and the FG tool's sensor line for APU W / GPU MHz (and the CPU / GPU
+ * temperature, CPU use and fan fallbacks).
  *
  * The frame-generation tool running in the title (mvfg, or anything else that
  * follows the same contract) writes one line of text about once a second to
@@ -28,6 +29,8 @@
  *   ups   off | taa | fsr4 | pssr
  *   rin   render size before upscaling, WxH
  *   rout  size after upscaling, WxH
+ *   hdr   0 SDR 8-bit, 1 HDR 10-bit (the picture the tool presents)
+ *   ul    resolution change: 0 none, 1 applying, 2 not applied (restart)
  *
  * The same tool writes a sensor line once a second to
  * /data/ps5-framegen-logs/ps5-fg-sensors.txt, from its own process:
@@ -35,7 +38,9 @@
  *   t=1765000000 cpu_c=46 gpu_c=44 cpu_pct=13 gpu_mhz=900 fan_pct=10 power_w=121
  *
  * t is the unix time of the write (it plays the part of seq); -1 or "-" means
- * not read. APU W comes from power_w, GPU MHz from gpu_mhz.
+ * not read. APU W comes from power_w, GPU MHz from gpu_mhz; the temperatures,
+ * CPU use and fan duty fill CPU TEMP / GPU TEMP / CPU / FAN when ShellUI's own
+ * reading of them fails.
  *
  * The daemon reads the file (only reads it: nothing is injected into the
  * title for these fields) and copies the values into OnionSysStats; ShellUI
@@ -89,7 +94,12 @@ struct Status {
   uint32_t total_x100 = 0;
   uint8_t ups = kUpsUnknown;
   uint16_t rin_w = 0, rin_h = 0, rout_w = 0, rout_h = 0;
+  int hdr = -1;        /* -1 unknown, 0 SDR, 1 HDR */
+  int ul = -1;         /* -1 unknown, 0 none, 1 applying, 2 not applied */
 };
+
+/* OnionSysStats.fg_hdr / fg_ul / sens_* when not known. */
+inline constexpr uint8_t kByteUnknown = 0xFF;
 
 /* One sensor line. -1 = not read. */
 struct Sensors {
@@ -193,6 +203,12 @@ inline void set_pair(Status *st, const char *k, size_t kn, const char *v,
     (void)parse_size(v, vn, &st->rin_w, &st->rin_h);
   } else if (eq(k, kn, "rout")) {
     (void)parse_size(v, vn, &st->rout_w, &st->rout_h);
+  } else if (eq(k, kn, "hdr")) {
+    if (parse_u64(v, vn, &u) && u <= 1)
+      st->hdr = static_cast<int>(u);
+  } else if (eq(k, kn, "ul")) {
+    if (parse_u64(v, vn, &u) && u <= 2)
+      st->ul = static_cast<int>(u);
   }
 }
 
@@ -329,8 +345,7 @@ inline bool parse(const char *text, size_t len, Status *out) {
 }
 
 /**
- * Parses a sensor line. Returns true when it carries APU W or GPU MHz (the
- * two values the overlay shows); the others are parsed for the log.
+ * Parses a sensor line. Returns true when it carries at least one reading.
  */
 inline bool parse_sensors(const char *text, size_t len, Sensors *out) {
   if (text == nullptr || out == nullptr)
@@ -340,7 +355,8 @@ inline bool parse_sensors(const char *text, size_t len, Sensors *out) {
                         [&](const char *k, size_t kn, const char *v, size_t vn) {
                           detail::set_sensor(&st, k, kn, v, vn);
                         });
-  if (st.power_w <= 0 && st.gpu_mhz <= 0)
+  if (st.power_w <= 0 && st.gpu_mhz <= 0 && st.cpu_c <= 0 && st.gpu_c <= 0 &&
+      st.cpu_pct < 0 && st.fan_pct < 0)
     return false;
   *out = st;
   return true;
@@ -406,7 +422,16 @@ inline void fill(const Status &st, OnionSysStats *rec) {
   rec->fg_rout_h = st.rout_h;
   rec->fg_real_x100 = detail::clamp16(st.real_x100);
   rec->fg_total_x100 = detail::clamp16(st.total_x100);
+  rec->fg_hdr = st.hdr < 0 ? kByteUnknown : static_cast<uint8_t>(st.hdr);
+  rec->fg_ul = st.ul < 0 ? kByteUnknown : static_cast<uint8_t>(st.ul);
 }
+
+namespace detail {
+/* A sensor reading as a byte: temperatures 1..150 C, shares 0..100 %. */
+inline uint8_t sens_byte(int v, int lo, int hi) {
+  return v >= lo && v <= hi ? static_cast<uint8_t>(v) : kByteUnknown;
+}
+} // namespace detail
 
 /** Copies a parsed, fresh sensor line into the record (0 = not read). */
 inline void fill_sensors(const Sensors &st, OnionSysStats *rec) {
@@ -415,6 +440,10 @@ inline void fill_sensors(const Sensors &st, OnionSysStats *rec) {
   rec->gpu_mhz = st.gpu_mhz > 0
                      ? detail::clamp16(static_cast<uint32_t>(st.gpu_mhz))
                      : static_cast<uint16_t>(0);
+  rec->sens_cpu_c = detail::sens_byte(st.cpu_c, 1, 150);
+  rec->sens_gpu_c = detail::sens_byte(st.gpu_c, 1, 150);
+  rec->sens_cpu_pct = detail::sens_byte(st.cpu_pct, 0, 100);
+  rec->sens_fan_pct = detail::sens_byte(st.fan_pct, 0, 100);
 }
 
 /**
@@ -438,6 +467,34 @@ inline bool format_frames(const OnionSysStats &s, bool total, char *buf,
   if (v == 0)
     return false;
   std::snprintf(buf, n, "%u", detail::fps_round(v));
+  return true;
+}
+
+/**
+ * GEN field text: generated frames per second, the frames shown minus the
+ * real ones as the two fields round them ("30" for 39 REAL / 69 FRAME), "0"
+ * while frame generation is off. False while either rate is unknown.
+ */
+inline bool format_gen(const OnionSysStats &s, char *buf, size_t n) {
+  if (buf == nullptr || n == 0)
+    return false;
+  if (!s.fg_on) {
+    std::snprintf(buf, n, "0");
+    return true;
+  }
+  const uint32_t real = real_rate_x100(s), total = total_rate_x100(s);
+  if (real == 0 || total == 0)
+    return false;
+  const unsigned r = detail::fps_round(real), t = detail::fps_round(total);
+  std::snprintf(buf, n, "%u", t > r ? t - r : 0u);
+  return true;
+}
+
+/** HDR field text: "HDR 10-BIT" / "SDR 8-BIT", false while unknown. */
+inline bool format_hdr(const OnionSysStats &s, char *buf, size_t n) {
+  if (buf == nullptr || n == 0 || s.fg_hdr > 1)
+    return false;
+  std::snprintf(buf, n, "%s", s.fg_hdr ? "HDR 10-BIT" : "SDR 8-BIT");
   return true;
 }
 
@@ -472,8 +529,10 @@ inline bool render_from_status(OnionSysStats *rec) {
 
 /**
  * FG field text: "40 → 120 (x3 MVFG)" while frame generation is on,
- * "OFF" while the writer says it is off. Parts the writer did not know are
- * left out. Always writes something for a fresh record.
+ * "OFF" while the writer says it is off, "STARTING" while it is on but no
+ * frame rate is known yet (the FG tool's own "FRAME GEN STARTING"). Parts the
+ * writer did not know are left out. Always writes something for a fresh
+ * record.
  */
 inline void format_fg(const OnionSysStats &s, char *buf, size_t n) {
   if (buf == nullptr || n == 0)
@@ -500,6 +559,8 @@ inline void format_fg(const OnionSysStats &s, char *buf, size_t n) {
     put(std::snprintf(buf, n, "%u", out));
   else if (base)
     put(std::snprintf(buf, n, "%u \xE2\x86\x92 ?", base));
+  else
+    put(std::snprintf(buf, n, "STARTING"));
 
   unsigned mult = 0;
   if (s.fg_gens != kGensUnknown)
@@ -508,12 +569,9 @@ inline void format_fg(const OnionSysStats &s, char *buf, size_t n) {
     mult = (out_x100 + base_x100 / 2u) / base_x100;
   const char *eng = detail::engine_name(s.fg_eng);
 
-  if (mult == 0 && eng == nullptr) {
-    if (len == 0)
-      std::snprintf(buf, n, "ON");
+  if (mult == 0 && eng == nullptr)
     return;
-  }
-  put(std::snprintf(buf + len, n - len, "%s(", len ? " " : ""));
+  put(std::snprintf(buf + len, n - len, " ("));
   if (mult)
     put(std::snprintf(buf + len, n - len, "x%u", mult));
   if (eng)
@@ -523,7 +581,9 @@ inline void format_fg(const OnionSysStats &s, char *buf, size_t n) {
 
 /**
  * UPS field text: "FSR4 1080p → 1440p", "TAA 1440p" when nothing is scaled,
- * "OFF". Returns false when the line says nothing about upscaling.
+ * "OFF"; " (APPLYING)" / " (NOT APPLIED)" after it while the FG tool is
+ * switching the render size (its "APPLYING CHANGES" / "CHANGE NOT APPLIED").
+ * Returns false when the line says nothing about upscaling.
  */
 inline bool format_ups(const OnionSysStats &s, char *buf, size_t n) {
   if (buf == nullptr || n == 0)
@@ -534,16 +594,19 @@ inline bool format_ups(const OnionSysStats &s, char *buf, size_t n) {
   const bool have_out = s.fg_rout_w && s.fg_rout_h;
   if (name == nullptr && !have_in && !have_out)
     return false;
-  if (s.fg_ups == kUpsOff && !have_in) {
-    std::snprintf(buf, n, "OFF");
-    return true;
-  }
   size_t len = 0;
   auto put = [&](int k) {
     if (k > 0)
       len = len + static_cast<size_t>(k) >= n ? n - 1
                                                : len + static_cast<size_t>(k);
   };
+  const char *ul = s.fg_ul == 1   ? " (APPLYING)"
+                   : s.fg_ul == 2 ? " (NOT APPLIED)"
+                                  : "";
+  if (s.fg_ups == kUpsOff && !have_in) {
+    std::snprintf(buf, n, "OFF%s", ul);
+    return true;
+  }
   if (name)
     put(std::snprintf(buf, n, "%s", name));
   char a[16], b[16];
@@ -559,6 +622,8 @@ inline bool format_ups(const OnionSysStats &s, char *buf, size_t n) {
     put(std::snprintf(buf + len, n - len, "%s%s", sep, b));
   else if (have_in)
     put(std::snprintf(buf + len, n - len, "%s%s", sep, a));
+  if (len > 0 && ul[0])
+    put(std::snprintf(buf + len, n - len, "%s", ul));
   return len > 0;
 }
 

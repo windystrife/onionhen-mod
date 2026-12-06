@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "تردد GPU (ميغاهرتز)",
         "overlay.field.fg_total": "الإطارات المعروضة في الثانية (حقيقية + مولدة)",
         "overlay.field.fg_real": "الإطارات الحقيقية في الثانية",
+        "overlay.field.fg_gen": "الإطارات المولّدة في الثانية",
+        "overlay.field.hdr": "صورة الإخراج (HDR 10 بت / SDR 8 بت)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

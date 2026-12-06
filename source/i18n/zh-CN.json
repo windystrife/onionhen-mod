@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "GPU 频率 (MHz)",
         "overlay.field.fg_total": "每秒显示帧数（真实 + 生成）",
         "overlay.field.fg_real": "每秒真实帧数",
+        "overlay.field.fg_gen": "每秒生成帧数",
+        "overlay.field.hdr": "输出画面（HDR 10 位 / SDR 8 位）",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

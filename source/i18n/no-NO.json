@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "GPU-klokke (MHz)",
         "overlay.field.fg_total": "Viste bilder per sekund (ekte + genererte)",
         "overlay.field.fg_real": "Ekte bilder per sekund",
+        "overlay.field.fg_gen": "Genererte bilder per sekund",
+        "overlay.field.hdr": "Utgangsbilde (HDR 10-bit / SDR 8-bit)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

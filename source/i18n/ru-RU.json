@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "Частота GPU (МГц)",
         "overlay.field.fg_total": "Показанные кадры в секунду (реальные + сгенерированные)",
         "overlay.field.fg_real": "Реальные кадры в секунду",
+        "overlay.field.fg_gen": "Сгенерированные кадры в секунду",
+        "overlay.field.hdr": "Выходное изображение (HDR 10 бит / SDR 8 бит)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

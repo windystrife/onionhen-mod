@@ -83,6 +83,8 @@ enum Field : uint8_t {
   kGpuMhz,
   kFgTotal,
   kFgReal,
+  kFgGen,
+  kHdr,
   kFieldCount
 };
 static_assert(kFieldCount <= 64, "field mask is a uint64_t");
@@ -159,6 +161,10 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
   {kGpuMhz,   "gpu_mhz",   "GPU",    "GPU CLOCK",    Group::Gpu,  Source::Sys,     true},
   {kFgTotal,  "fg_total",  "FRAME",  "FRAME TOTAL",  Group::Perf, Source::Sys,     false},
   {kFgReal,   "fg_real",   "REAL",   "FRAME REAL",   Group::Perf, Source::Sys,     false},
+  /* The FG tool's menu chips: generated frames per second (FRAME - REAL), and
+   * the picture it presents (hdr= of its status line). */
+  {kFgGen,    "fg_gen",    "GEN",    "FRAME GEN",    Group::Perf, Source::Sys,     false},
+  {kHdr,      "hdr",       "OUT",    "OUTPUT",       Group::Perf, Source::Sys,     false},
 };
 // clang-format on
 
@@ -204,7 +210,19 @@ inline constexpr uint64_t kDefaultDetailMask =
     bit(kPwr) | bit(kFan) | bit(kNet) | bit(kTid) | bit(kAppVer) | bit(kFw) |
     bit(kUptime) | bit(kRender) | bit(kFg) | bit(kUps) |
     /* Shown only while the FG tool writes its files. */
-    bit(kApuW) | bit(kGpuMhz) | bit(kFgTotal) | bit(kFgReal);
+    bit(kApuW) | bit(kGpuMhz) | bit(kFgTotal) | bit(kFgReal) | bit(kFgGen) |
+    bit(kHdr);
+
+/* Value colours as the FG tool's overlay paints them: white, amber when warm,
+ * red when hot (temperatures 70 / 85 C, fan duty 70 / 90 %). 0 = the slot's
+ * own colour. */
+inline constexpr uint32_t kWarnRgb = 0xFFC460u;
+inline constexpr uint32_t kHotRgb = 0xFF5C6Eu;
+inline constexpr int kTempWarnC = 70, kTempHotC = 85;
+inline constexpr int kFanWarnPct = 70, kFanHotPct = 90;
+inline constexpr uint32_t level_rgb(int v, int warn, int hot) {
+  return v >= hot ? kHotRgb : v >= warn ? kWarnRgb : 0u;
+}
 
 /** Fields of the Chỉ FPS layout (fixed). */
 inline constexpr uint64_t kFpsLayoutMask = bit(kFps) | bit(kFt);
@@ -306,6 +324,13 @@ inline bool mask_needs_fps(uint64_t mask) {
 inline bool mask_needs_frame_stats(uint64_t mask) {
   /* CPU THREAD turns a thread's share of a core into ms per frame. */
   return mask_uses_source(mask, Source::Frame) || has(mask, kThrCpu);
+}
+
+/* CPU TEMP / GPU TEMP / CPU / FAN fall back to the FG tool's sensor line when
+ * ShellUI's own reading fails; APU W / GPU MHz come only from it. */
+inline bool mask_needs_sensors(uint64_t mask) {
+  return has(mask, kApuW) || has(mask, kGpuMhz) || has(mask, kCpuTemp) ||
+         has(mask, kGpuTemp) || has(mask, kCpuUsage) || has(mask, kFan);
 }
 
 inline bool mask_needs_sys_stats(uint64_t mask) {

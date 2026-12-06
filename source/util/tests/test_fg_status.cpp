@@ -169,13 +169,14 @@ int test_fg_text(void) {
   fs::format_fg(r, buf, sizeof(buf));
   TEST_ASSERT_STREQ("120", buf);
 
+  /* On, no frame rate yet: the FG tool's own "FRAME GEN STARTING". */
   r = rec_from("fg=1 eng=fsr3");
   fs::format_fg(r, buf, sizeof(buf));
-  TEST_ASSERT_STREQ("(FSR3)", buf);
+  TEST_ASSERT_STREQ("STARTING (FSR3)", buf);
 
   r = rec_from("fg=1");
   fs::format_fg(r, buf, sizeof(buf));
-  TEST_ASSERT_STREQ("ON", buf);
+  TEST_ASSERT_STREQ("STARTING", buf);
 
   /* A tiny buffer truncates without overrunning. */
   char tiny[6];
@@ -303,9 +304,18 @@ int test_sensor_line(void) {
   TEST_ASSERT_TRUE(fs::format_apu_w(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("119W", buf);
 
-  /* Neither value read: not a usable line. */
-  const char *none = "t=6 gpu_mhz=-1 power_w=- cpu_c=40";
+  /* No value read at all: not a usable line. */
+  const char *none = "t=6 gpu_mhz=-1 power_w=- cpu_c=-1 gpu_c=- fan_pct=-1";
   TEST_ASSERT_TRUE(!fs::parse_sensors(none, std::strlen(none), &st));
+  /* A temperature alone is enough: CPU TEMP falls back to it. */
+  const char *temp = "t=6 gpu_mhz=-1 power_w=- cpu_c=40";
+  TEST_ASSERT_TRUE(fs::parse_sensors(temp, std::strlen(temp), &st));
+  std::memset(&r, 0, sizeof(r));
+  fs::fill_sensors(st, &r);
+  TEST_ASSERT_EQ_INT(40, r.sens_cpu_c);
+  TEST_ASSERT_EQ_INT(fs::kByteUnknown, r.sens_gpu_c);
+  TEST_ASSERT_EQ_INT(fs::kByteUnknown, r.sens_fan_pct);
+  TEST_ASSERT_TRUE(!fs::format_apu_w(r, buf, sizeof(buf)));
 
   /* t moves once a second and plays the part of seq. */
   fs::Freshness f;
@@ -351,6 +361,83 @@ int test_frames_prefer_measured(void) {
   return 0;
 }
 
+/* GEN and the output format, the FG tool's menu chips ("39 REAL  30 GEN  SDR
+ * 8-BIT"). */
+int test_gen_and_hdr(void) {
+  char buf[48];
+  OnionSysStats r = rec_from("v=1 seq=9 fg=1 eng=mvfg gens=1 base=3954 "
+                             "out=7908 real=3900 total=6900 hdr=0");
+  TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("30", buf); /* FRAME 69 - REAL 39 */
+  TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("SDR 8-BIT", buf);
+
+  /* Computed out= only: still FRAME - REAL as both fields round them. */
+  r = rec_from("fg=1 base=3954 out=7908 hdr=1");
+  TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("39", buf); /* FRAME 79 - REAL 40 */
+  TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("HDR 10-BIT", buf);
+
+  /* Off: nothing generated. */
+  r = rec_from("fg=0 base=3000 out=3000");
+  TEST_ASSERT_TRUE(fs::format_gen(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("0", buf);
+
+  /* On but still measuring, or no hdr= sent / a bad value: hidden. */
+  r = rec_from("fg=1 eng=mvfg hdr=- ");
+  TEST_ASSERT_TRUE(!fs::format_gen(r, buf, sizeof(buf)));
+  TEST_ASSERT_TRUE(!fs::format_hdr(r, buf, sizeof(buf)));
+  r = rec_from("fg=1 hdr=2");
+  TEST_ASSERT_EQ_INT(fs::kByteUnknown, r.fg_hdr);
+  TEST_ASSERT_TRUE(!fs::format_hdr(r, buf, sizeof(buf)));
+  return 0;
+}
+
+/* ul=: the FG tool's "APPLYING CHANGES" / "CHANGE NOT APPLIED" banner. */
+int test_ups_apply_state(void) {
+  char buf[48];
+  OnionSysStats r = rec_from("fg=0 ups=fsr4 rin=1920x1080 rout=2560x1440 ul=1");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p (APPLYING)", buf);
+  r = rec_from("fg=0 ups=off ul=2");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("OFF (NOT APPLIED)", buf);
+  r = rec_from("fg=0 ups=taa rin=2560x1440 rout=2560x1440 ul=0");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("TAA 1440p", buf);
+  /* Not sent, or out of range: no suffix. */
+  r = rec_from("fg=0 ups=taa rin=2560x1440 rout=2560x1440 ul=7");
+  TEST_ASSERT_EQ_INT(fs::kByteUnknown, r.fg_ul);
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("TAA 1440p", buf);
+  return 0;
+}
+
+/* Warm / hot colours, as the FG tool's overlay paints them. */
+int test_level_colours(void) {
+  namespace of = onion::overlay_fields;
+  TEST_ASSERT_EQ_INT(0, static_cast<int>(of::level_rgb(69, of::kTempWarnC,
+                                                      of::kTempHotC)));
+  TEST_ASSERT_EQ_INT(static_cast<int>(of::kWarnRgb),
+                     static_cast<int>(of::level_rgb(70, of::kTempWarnC,
+                                                    of::kTempHotC)));
+  TEST_ASSERT_EQ_INT(static_cast<int>(of::kHotRgb),
+                     static_cast<int>(of::level_rgb(85, of::kTempWarnC,
+                                                    of::kTempHotC)));
+  TEST_ASSERT_EQ_INT(static_cast<int>(of::kWarnRgb),
+                     static_cast<int>(of::level_rgb(89, of::kFanWarnPct,
+                                                    of::kFanHotPct)));
+  TEST_ASSERT_EQ_INT(static_cast<int>(of::kHotRgb),
+                     static_cast<int>(of::level_rgb(90, of::kFanWarnPct,
+                                                    of::kFanHotPct)));
+  /* The sensor fallbacks need the sys record even with no Sys field shown. */
+  TEST_ASSERT_TRUE(of::mask_needs_sensors(of::bit(of::kCpuTemp)));
+  TEST_ASSERT_TRUE(of::mask_needs_sensors(of::bit(of::kFan)));
+  TEST_ASSERT_TRUE(!of::mask_needs_sensors(of::bit(of::kFps)));
+  return 0;
+}
+
 int test_record_layout_and_fields(void) {
   TEST_ASSERT_EQ_INT(ONION_SYS_STATS_BYTES,
                      static_cast<int>(sizeof(OnionSysStats)));
@@ -371,6 +458,16 @@ int test_record_layout_and_fields(void) {
   /* The bar layout stays as it was; the detail layout shows them. */
   TEST_ASSERT_TRUE(!of::has(of::kDefaultBarMask, of::kApuW));
   TEST_ASSERT_TRUE(of::has(of::kDefaultDetailMask, of::kFgReal));
+  TEST_ASSERT_STREQ("fg_gen", of::kFields[of::kFgGen].id);
+  TEST_ASSERT_STREQ("hdr", of::kFields[of::kHdr].id);
+  TEST_ASSERT_TRUE(of::has(of::kDefaultDetailMask, of::kFgGen));
+  TEST_ASSERT_TRUE(of::has(of::kDefaultDetailMask, of::kHdr));
+  TEST_ASSERT_TRUE(!of::has(of::kDefaultBarMask, of::kHdr));
+  /* A record the daemon zeroes still says "unknown" only through the valid
+   * bits; fill() writes 0xFF for what the line did not carry. */
+  r = rec_from("fg=1");
+  TEST_ASSERT_EQ_INT(fs::kByteUnknown, r.fg_hdr);
+  TEST_ASSERT_EQ_INT(fs::kByteUnknown, r.fg_ul);
   return 0;
 }
 
@@ -398,6 +495,9 @@ extern "C" int test_fg_status_suite(void) {
   failures += onion_test_run("fg_status.sensor_line", test_sensor_line);
   failures += onion_test_run("fg_status.frames_prefer_measured",
                              test_frames_prefer_measured);
+  failures += onion_test_run("fg_status.gen_and_hdr", test_gen_and_hdr);
+  failures += onion_test_run("fg_status.ups_apply_state", test_ups_apply_state);
+  failures += onion_test_run("fg_status.level_colours", test_level_colours);
   failures +=
       onion_test_run("fg_status.layout", test_record_layout_and_fields);
   return failures;

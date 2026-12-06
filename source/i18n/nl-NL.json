@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "GPU-klok (MHz)",
         "overlay.field.fg_total": "Getoonde frames per seconde (echt + gegenereerd)",
         "overlay.field.fg_real": "Echte frames per seconde",
+        "overlay.field.fg_gen": "Gegenereerde beelden per seconde",
+        "overlay.field.hdr": "Uitvoerbeeld (HDR 10-bit / SDR 8-bit)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

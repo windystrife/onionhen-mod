@@ -76,7 +76,7 @@ enum OnionSysStatsBit {
   ONION_SYS_THREAD_CPU = 1u << 18, /* thr_* (per-thread CPU time of the title) */
   ONION_SYS_DRAWS = 1u << 19,      /* draw_* (draw calls per frame) */
   ONION_SYS_FG = 1u << 20,         /* fg_* (frame-generation status file) */
-  ONION_SYS_SENSORS = 1u << 21,    /* apu_w / gpu_mhz (FG tool's sensor line) */
+  ONION_SYS_SENSORS = 1u << 21,    /* apu_w / gpu_mhz / sens_* (FG tool's sensor line) */
 };
 
 #define ONION_SYS_THR_TOP 3
@@ -145,7 +145,15 @@ struct OnionSysStats {
    * 0 = not read. */
   uint16_t apu_w;         /* APU power, W */
   uint16_t gpu_mhz;       /* GPU clock, MHz */
-  uint8_t reserved[6];
+  /* The rest of the sensor line, for CPU TEMP / GPU TEMP / CPU / FAN when
+   * ShellUI's own reading fails. 0xFF = not read. */
+  uint8_t sens_cpu_c;     /* CPU temperature, C */
+  uint8_t sens_gpu_c;     /* SoC (GPU) temperature, C */
+  uint8_t sens_cpu_pct;   /* CPU use over all cores, % */
+  uint8_t sens_fan_pct;   /* fan duty, % */
+  /* More of the status line. 0xFF = the writer did not say. */
+  uint8_t fg_hdr;         /* 0 SDR 8-bit, 1 HDR 10-bit */
+  uint8_t fg_ul;          /* resolution change: 0 none, 1 applying, 2 not applied */
 };
 
 static inline uint64_t onion_stats_realtime_ns(void) {

@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "Clock da GPU (MHz)",
         "overlay.field.fg_total": "Quadros exibidos por segundo (reais + gerados)",
         "overlay.field.fg_real": "Quadros reais por segundo",
+        "overlay.field.fg_gen": "Quadros gerados por segundo",
+        "overlay.field.hdr": "Imagem de saída (HDR 10 bits / SDR 8 bits)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

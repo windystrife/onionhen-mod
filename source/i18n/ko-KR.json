@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "GPU 클럭(MHz)",
         "overlay.field.fg_total": "초당 표시 프레임(실제 + 생성)",
         "overlay.field.fg_real": "초당 실제 프레임",
+        "overlay.field.fg_gen": "초당 생성 프레임",
+        "overlay.field.hdr": "출력 화면 (HDR 10비트 / SDR 8비트)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "Xung nhịp GPU (MHz)",
         "overlay.field.fg_total": "Khung hình hiện mỗi giây (thật + tạo thêm)",
         "overlay.field.fg_real": "Khung hình thật mỗi giây",
+        "overlay.field.fg_gen": "Khung hình sinh thêm mỗi giây",
+        "overlay.field.hdr": "Hình xuất ra (HDR 10-bit / SDR 8-bit)",
         "overlay.field.cpu_temp": "Nhiệt độ CPU",
         "overlay.field.cpu_usage": "CPU % trung bình",
         "overlay.field.cpu_all": "CPU % từng nhân",

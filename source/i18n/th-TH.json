@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "สัญญาณนาฬิกา GPU (MHz)",
         "overlay.field.fg_total": "เฟรมที่แสดงต่อวินาที (จริง + สร้างเพิ่ม)",
         "overlay.field.fg_real": "เฟรมจริงต่อวินาที",
+        "overlay.field.fg_gen": "เฟรมที่สร้างต่อวินาที",
+        "overlay.field.hdr": "ภาพเอาต์พุต (HDR 10 บิต / SDR 8 บิต)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

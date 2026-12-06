@@ -744,7 +744,7 @@ void *sys_stats_thread(void *args) noexcept {
   while (!g_stack_shutting_down.load(std::memory_order_acquire)) {
     const onion::Settings cfg = g_settings.snapshot();
     const uint64_t mask = active_fields(cfg);
-    if (!of::mask_needs_sys_stats(mask)) {
+    if (!of::mask_needs_sys_stats(mask) && !of::mask_needs_sensors(mask)) {
       if (was_active)
         pub.publish_invalid();
       was_active = false;
@@ -824,7 +824,7 @@ void *sys_stats_thread(void *args) noexcept {
     bool fg_fresh = false;
     if (of::has(mask, of::kFg) || of::has(mask, of::kUps) ||
         of::has(mask, of::kFgTotal) || of::has(mask, of::kFgReal) ||
-        want_render) {
+        of::has(mask, of::kFgGen) || of::has(mask, of::kHdr) || want_render) {
       fg_fresh = onion::daemon::fg_status::probe(
           title_running ? std::string_view(title.tid) : std::string_view(),
           &rec);
@@ -856,8 +856,9 @@ void *sys_stats_thread(void *args) noexcept {
     if (want_render && fg_fresh && onion::fg_status::render_from_status(&rec))
       bits |= ONION_SYS_RENDER;
 
-    /* APU W / GPU MHz: the FG tool's sensor line (daemon_fg_status.cpp). */
-    if (of::has(mask, of::kApuW) || of::has(mask, of::kGpuMhz)) {
+    /* APU W / GPU MHz, and the CPU / GPU temperature, CPU use and fan that
+     * ShellUI falls back to: the FG tool's sensor line (daemon_fg_status.cpp). */
+    if (of::mask_needs_sensors(mask)) {
       if (onion::daemon::fg_status::probe_sensors(&rec))
         bits |= ONION_SYS_SENSORS;
     } else {

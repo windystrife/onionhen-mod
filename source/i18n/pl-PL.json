@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "Taktowanie GPU (MHz)",
         "overlay.field.fg_total": "Wyświetlane klatki na sekundę (prawdziwe + generowane)",
         "overlay.field.fg_real": "Prawdziwe klatki na sekundę",
+        "overlay.field.fg_gen": "Generowane klatki na sekundę",
+        "overlay.field.hdr": "Obraz wyjściowy (HDR 10-bit / SDR 8-bit)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

@@ -38,6 +38,7 @@ struct State {
   uint8_t last_eng = 0xFF;
   uint8_t last_ups = 0xFF;
   uint16_t last_rin_w = 0, last_rin_h = 0;
+  int last_hdr = -2, last_ul = -2;
 };
 
 State g_st;
@@ -195,19 +196,22 @@ bool probe(std::string_view title_id, OnionSysStats *rec) {
    * switch in the FG tool's menu is visible in the log with its time. */
   if (st.fg != g_st.last_fg || st.eng != g_st.last_eng ||
       st.ups != g_st.last_ups || st.rin_w != g_st.last_rin_w ||
-      st.rin_h != g_st.last_rin_h) {
+      st.rin_h != g_st.last_rin_h || st.hdr != g_st.last_hdr ||
+      st.ul != g_st.last_ul) {
+    g_st.last_hdr = st.hdr;
+    g_st.last_ul = st.ul;
     g_st.last_fg = st.fg;
     g_st.last_eng = st.eng;
     g_st.last_ups = st.ups;
     g_st.last_rin_w = st.rin_w;
     g_st.last_rin_h = st.rin_h;
     LOG_INFO("fg-status: fg=%d eng=%u gens=%d base=%u out=%u hz=%u ups=%u "
-             "rin=%ux%u rout=%ux%u seq=%llu",
+             "rin=%ux%u rout=%ux%u hdr=%d ul=%d seq=%llu",
              st.fg, static_cast<unsigned>(st.eng), st.gens, st.base_x100,
              st.out_x100, st.hz_x100, static_cast<unsigned>(st.ups),
              static_cast<unsigned>(st.rin_w), static_cast<unsigned>(st.rin_h),
              static_cast<unsigned>(st.rout_w),
-             static_cast<unsigned>(st.rout_h),
+             static_cast<unsigned>(st.rout_h), st.hdr, st.ul,
              static_cast<unsigned long long>(st.seq));
   }
   fs::fill(st, rec);
@@ -226,14 +230,16 @@ bool probe_sensors(OnionSysStats *rec) {
       g_sens.logged_values = false;
     switch (now) {
     case Seen::Missing:
-      LOG_INFO("fg-sensors: no %s: APU W / GPU MHz hidden", fs::kSensorsPath);
+      LOG_INFO("fg-sensors: no %s: APU W / GPU MHz hidden, temperatures / "
+               "CPU / FAN from ShellUI only",
+               fs::kSensorsPath);
       break;
     case Seen::Unparsed:
-      LOG_INFO("fg-sensors: %s has no power_w / gpu_mhz (%s)",
+      LOG_INFO("fg-sensors: %s has no readings (%s)",
                fs::kSensorsPath, why);
       break;
     case Seen::Stale:
-      LOG_INFO("fg-sensors: %s is stale (%s): APU W / GPU MHz hidden",
+      LOG_INFO("fg-sensors: %s is stale (%s): its fields hidden",
                fs::kSensorsPath, why);
       break;
     case Seen::Fresh:
@@ -258,7 +264,7 @@ bool probe_sensors(OnionSysStats *rec) {
     return false;
   }
   if (!fs::parse_sensors(buf, len, &st)) {
-    note_sens(Seen::Unparsed, "both -1 or missing");
+    note_sens(Seen::Unparsed, "all -1 or missing");
     return false;
   }
   const uint64_t now_ns = clock_ns(CLOCK_MONOTONIC);
@@ -301,6 +307,7 @@ void field_off() {
   g_st.last_eng = 0xFF;
   g_st.last_ups = 0xFF;
   g_st.last_rin_w = g_st.last_rin_h = 0;
+  g_st.last_hdr = g_st.last_ul = -2;
 }
 
 } // namespace onion::daemon::fg_status

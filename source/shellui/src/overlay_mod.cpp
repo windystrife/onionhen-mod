@@ -63,6 +63,7 @@ struct Slot {
   bool big = false;
   uint32_t rgb = 0xFFFFFF;
   /* What the widget currently shows. */
+  uint32_t shown_rgb = 0xFFFFFF;
   std::string text;
   float x = kOff, y = kOff, w = 0.f, h = 0.f, margin_top = -1.f;
   bool placed = false;
@@ -222,9 +223,20 @@ void fmt_fps(char *buf, size_t n, float fps) {
     std::snprintf(buf, n, "%.1f", fps);
 }
 
-/** Text for one field, or false when the console gives no value now. */
-bool field_text(int f, const Sources &s, char *buf, size_t n) {
+/* A byte of the FG tool's sensor line, or -1 (not fresh, not read). */
+int sensor_byte(const Sources &s, uint8_t v) {
+  return sys_has(s, ONION_SYS_SENSORS) && v != onion::fg_status::kByteUnknown
+             ? static_cast<int>(v)
+             : -1;
+}
+
+/**
+ * Text for one field, or false when the console gives no value now. @rgb
+ * gets the value's colour when it has one of its own (warm / hot), else 0.
+ */
+bool field_text(int f, const Sources &s, char *buf, size_t n, uint32_t *rgb) {
   const ShellMetrics &m = *s.m;
+  *rgb = 0;
   const bool fps_ok = s.fps_ok && s.fps.fps >= 1.f;
   switch (f) {
   case of::kFps:
@@ -364,6 +376,16 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
     if (!sys_has(s, ONION_SYS_FG))
       return false;
     return onion::fg_status::format_frames(s.sys, f == of::kFgTotal, buf, n);
+  case of::kFgGen:
+    /* Generated frames per second: FRAME minus REAL. */
+    if (!sys_has(s, ONION_SYS_FG))
+      return false;
+    return onion::fg_status::format_gen(s.sys, buf, n);
+  case of::kHdr:
+    /* "HDR 10-BIT" / "SDR 8-BIT", from hdr= of the status line. */
+    if (!sys_has(s, ONION_SYS_FG))
+      return false;
+    return onion::fg_status::format_hdr(s.sys, buf, n);
   case of::kApuW:
     /* "121W", from the FG tool's sensor line. */
     if (!sys_has(s, ONION_SYS_SENSORS))
@@ -373,16 +395,26 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
     if (!sys_has(s, ONION_SYS_SENSORS))
       return false;
     return onion::fg_status::format_gpu_mhz(s.sys, buf, n);
-  case of::kCpuTemp:
-    if (!m.cpu_temp_ok)
+  case of::kCpuTemp: {
+    /* ShellUI's own reading, the FG tool's sensor line when that fails. */
+    const int c = m.cpu_temp_ok ? m.cpu_temp : sensor_byte(s, s.sys.sens_cpu_c);
+    if (c < 0)
       return false;
-    std::snprintf(buf, n, "%d\xC2\xB0" "C", m.cpu_temp);
+    std::snprintf(buf, n, "%d\xC2\xB0" "C", c);
+    *rgb = of::level_rgb(c, of::kTempWarnC, of::kTempHotC);
     return true;
-  case of::kCpuUsage:
-    if (!m.cpu_usage_ok)
+  }
+  case of::kCpuUsage: {
+    if (m.cpu_usage_ok) {
+      std::snprintf(buf, n, "%.0f%%", m.cpu_avg);
+      return true;
+    }
+    const int pct = sensor_byte(s, s.sys.sens_cpu_pct);
+    if (pct < 0)
       return false;
-    std::snprintf(buf, n, "%.0f%%", m.cpu_avg);
+    std::snprintf(buf, n, "%d%%", pct);
     return true;
+  }
   case of::kCpuAll:
     if (!m.cpu_usage_ok)
       return false;
@@ -390,11 +422,14 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
                   m.cores[0], m.cores[1], m.cores[2], m.cores[3], m.cores[4],
                   m.cores[5], m.cores[6], m.cores[7]);
     return true;
-  case of::kGpuTemp:
-    if (!m.gpu_temp_ok)
+  case of::kGpuTemp: {
+    const int c = m.gpu_temp_ok ? m.gpu_temp : sensor_byte(s, s.sys.sens_gpu_c);
+    if (c < 0)
       return false;
-    std::snprintf(buf, n, "%d\xC2\xB0" "C", m.gpu_temp);
+    std::snprintf(buf, n, "%d\xC2\xB0" "C", c);
+    *rgb = of::level_rgb(c, of::kTempWarnC, of::kTempHotC);
     return true;
+  }
   case of::kVram:
     if (!m.vram_ok)
       return false;
@@ -426,11 +461,15 @@ bool field_text(int f, const Sources &s, char *buf, size_t n) {
       return false;
     std::snprintf(buf, n, "%.0fW", static_cast<double>(s.sys.pwr_w));
     return true;
-  case of::kFan:
-    if (!m.fan_ok)
+  case of::kFan: {
+    const int pct = m.fan_ok ? static_cast<int>(std::lround(m.fan_pct))
+                             : sensor_byte(s, s.sys.sens_fan_pct);
+    if (pct < 0)
       return false;
-    std::snprintf(buf, n, "%.0f%%", m.fan_pct);
+    std::snprintf(buf, n, "%d%%", pct);
+    *rgb = of::level_rgb(pct, of::kFanWarnPct, of::kFanHotPct);
     return true;
+  }
   case of::kFanMode:
     if (s.cfg->enable_fan_speed)
       std::snprintf(buf, n, "%d\xC2\xB0" "C", s.cfg->fan_threshold);
@@ -813,7 +852,8 @@ void layout_fps(const std::vector<Item> &items, const Metrics &mt, Frame *out) {
 
 bool differs(float a, float b) { return std::fabs(a - b) > 0.5f; }
 
-void apply_slot(MonoObject *root, int index, Slot &slot, const Place *p) {
+void apply_slot(MonoObject *root, int index, Slot &slot, const Place *p,
+                uint32_t want_rgb) {
   if (!p) {
     if (!slot.placed)
       return;
@@ -859,6 +899,20 @@ void apply_slot(MonoObject *root, int index, Slot &slot, const Place *p) {
     slot.w = widget_w;
     slot.margin_top = p->margin_top;
     slot.text = p->text;
+  }
+  /* Warm / hot values change colour (only when it changes: one lookup). */
+  if (want_rgb != slot.shown_rgb) {
+    MonoObject *label = find_widget(root, name.c_str());
+    MonoObject *color = nullptr;
+    if (label) {
+      float r, g, b;
+      rgb_to_float(want_rgb, &r, &g, &b);
+      color = CreateUIColor(r, g, b, 1.0f);
+    }
+    if (color) {
+      Set_Property_Invoke(ui2_class("Label"), label, "TextColor", color);
+      slot.shown_rgb = want_rgb;
+    }
   }
   slot.placed = true;
 }
@@ -984,6 +1038,7 @@ bool rebuild() {
     s.field = field;
     s.group = group;
     s.rgb = rgb;
+    s.shown_rgb = rgb;
     s.big = big;
     plan.slots.push_back(s);
     return static_cast<int>(plan.slots.size()) - 1;
@@ -1069,16 +1124,18 @@ void render(const ShellMetrics &metrics) {
     src.fps_ok = onion_fps_read(&src.fps) == 0;
   if (of::mask_needs_frame_stats(g_plan.mask))
     src.frame_ok = onion_frame_stats_read(&src.frame) == 0;
-  if (of::mask_needs_sys_stats(g_plan.mask) || of::has(g_plan.mask, of::kTid))
+  if (of::mask_needs_sys_stats(g_plan.mask) || of::has(g_plan.mask, of::kTid) ||
+      of::mask_needs_sensors(g_plan.mask))
     src.sys_ok = onion_sys_stats_read(&src.sys) == 0;
 
   std::vector<Item> items;
   items.reserve(of::kFieldCount);
   char buf[96];
+  uint32_t value_rgb[of::kFieldCount] = {};
   for (const of::FieldInfo &info : of::kFields) {
     if (!of::has(g_plan.mask, info.field))
       continue;
-    if (field_text(info.field, src, buf, sizeof(buf)))
+    if (field_text(info.field, src, buf, sizeof(buf), &value_rgb[info.field]))
       items.push_back({info.field, buf});
   }
 
@@ -1100,8 +1157,14 @@ void render(const ShellMetrics &metrics) {
   for (const Place &p : fr.places)
     if (p.slot >= 0 && p.slot < static_cast<int>(by_slot.size()))
       by_slot[p.slot] = &p;
-  for (int i = 0; i < static_cast<int>(g_plan.slots.size()); ++i)
-    apply_slot(root, i, g_plan.slots[i], by_slot[i]);
+  for (int i = 0; i < static_cast<int>(g_plan.slots.size()); ++i) {
+    const Slot &sl = g_plan.slots[i];
+    const uint32_t own = sl.role == Role::Value && sl.field >= 0 &&
+                                 sl.field < of::kFieldCount
+                             ? value_rgb[sl.field]
+                             : 0u;
+    apply_slot(root, i, g_plan.slots[i], by_slot[i], own ? own : sl.rgb);
+  }
   apply_background(root, fr, cfg.overlay_background);
 }
 

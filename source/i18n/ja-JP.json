@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "GPU クロック (MHz)",
         "overlay.field.fg_total": "表示フレーム/秒 (実フレーム + 生成)",
         "overlay.field.fg_real": "実フレーム/秒",
+        "overlay.field.fg_gen": "生成フレーム数/秒",
+        "overlay.field.hdr": "出力映像（HDR 10ビット / SDR 8ビット）",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",

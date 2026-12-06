@@ -193,6 +193,8 @@
         "overlay.field.gpu_mhz": "GPU:n kellotaajuus (MHz)",
         "overlay.field.fg_total": "Näytetyt kehykset sekunnissa (todelliset + generoidut)",
         "overlay.field.fg_real": "Todelliset kehykset sekunnissa",
+        "overlay.field.fg_gen": "Luodut kuvat sekunnissa",
+        "overlay.field.hdr": "Lähtökuva (HDR 10-bit / SDR 8-bit)",
         "overlay.field.cpu_temp": "CPU temperature",
         "overlay.field.cpu_usage": "CPU usage, average",
         "overlay.field.cpu_all": "CPU usage per core",
