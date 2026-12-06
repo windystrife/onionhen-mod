@@ -167,7 +167,10 @@ struct OnionSysStats {
   uint16_t gpu_fg_ms_x100; /* of which the FG block, ms x100, 0 = unknown */
   uint8_t gpu_bound_pct;   /* frames the GPU held back, %, 0xFF = unknown */
   uint8_t prim_apx_pct;    /* draws whose primitives were guessed, %, 0xFF */
-  uint8_t reserved2[54];
+  /* ups= as sent, upper case, when it is none of onion::fg_status::Upscaler
+   * (shown as is rather than hiding UPS); NUL-terminated, "" otherwise. */
+  char fg_ups_raw[8];
+  uint8_t reserved2[46];
 };
 
 static inline uint64_t onion_stats_realtime_ns(void) {

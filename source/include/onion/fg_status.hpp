@@ -26,7 +26,9 @@
  *   real  real frames per second x100, measured (preferred over base)
  *   total frames shown per second x100, measured (preferred over out)
  *   hz    display refresh x100
- *   ups   off | taa | fsr4 | pssr
+ *   ups   off | taa | fsr4 | fsr4full | pssr (fsr4 = the small network the
+ *         FG tool's menu calls FSR4-SOLIZ, fsr4full = the full one it calls
+ *         FSR4; any other value is shown as sent)
  *   rin   render size before upscaling, WxH
  *   rout  size after upscaling, WxH
  *   hdr   0 SDR 8-bit, 1 HDR 10-bit (the picture the tool presents)
@@ -80,9 +82,12 @@ enum Upscaler : uint8_t {
   kUpsUnknown = 0,
   kUpsOff,
   kUpsTaa,
-  kUpsFsr4,
-  kUpsPssr
+  kUpsFsr4,     /* ups=fsr4: FSR4-SOLIZ, the small network */
+  kUpsPssr,
+  kUpsFsr4Full  /* ups=fsr4full: FSR4, the full network (FP16) */
 };
+/* Longest ups= value kept as sent when it is not one of the above. */
+inline constexpr size_t kUpsRawMax = 7;
 /* OnionSysStats.fg_gens when the writer did not say. */
 inline constexpr uint8_t kGensUnknown = 0xFF;
 
@@ -100,6 +105,7 @@ struct Status {
   uint32_t real_x100 = 0; /* measured; 0 = the writer did not send it */
   uint32_t total_x100 = 0;
   uint8_t ups = kUpsUnknown;
+  char ups_raw[kUpsRawMax + 1] = {}; /* an unknown ups=, upper case */
   uint16_t rin_w = 0, rin_h = 0, rout_w = 0, rout_h = 0;
   int hdr = -1;        /* -1 unknown, 0 SDR, 1 HDR */
   int ul = -1;         /* -1 unknown, 0 none, 1 applying, 2 not applied */
@@ -219,11 +225,27 @@ inline void set_pair(Status *st, const char *k, size_t kn, const char *v,
                                         : &st->total_x100;
     *dst = static_cast<uint32_t>(u);
   } else if (eq(k, kn, "ups")) {
-    st->ups = eq(v, vn, "off")    ? kUpsOff
-              : eq(v, vn, "taa")  ? kUpsTaa
-              : eq(v, vn, "fsr4") ? kUpsFsr4
-              : eq(v, vn, "pssr") ? kUpsPssr
-                                  : kUpsUnknown;
+    st->ups = eq(v, vn, "off")        ? kUpsOff
+              : eq(v, vn, "taa")      ? kUpsTaa
+              : eq(v, vn, "fsr4")     ? kUpsFsr4
+              : eq(v, vn, "fsr4full") ? kUpsFsr4Full
+              : eq(v, vn, "pssr")     ? kUpsPssr
+                                      : kUpsUnknown;
+    /* A value this reader does not know is shown as sent (letters, digits,
+     * '-' and '_' only, upper case, cut at kUpsRawMax). */
+    st->ups_raw[0] = '\0';
+    if (st->ups == kUpsUnknown) {
+      size_t m = 0;
+      for (size_t i = 0; i < vn && m < kUpsRawMax; ++i) {
+        char c = v[i];
+        if (c >= 'a' && c <= 'z')
+          c = static_cast<char>(c - 'a' + 'A');
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+            c == '_')
+          st->ups_raw[m++] = c;
+      }
+      st->ups_raw[m] = '\0';
+    }
   } else if (eq(k, kn, "rin")) {
     (void)parse_size(v, vn, &st->rin_w, &st->rin_h);
   } else if (eq(k, kn, "rout")) {
@@ -361,7 +383,11 @@ inline const char *upscaler_name(uint8_t u) {
     return "OFF";
   case kUpsTaa:
     return "TAA";
+  /* The FG tool menu's names (12-05): FSR4-SOLIZ is the small network,
+   * FSR4 the full one. */
   case kUpsFsr4:
+    return "FSR4-SOLIZ";
+  case kUpsFsr4Full:
     return "FSR4";
   case kUpsPssr:
     return "PSSR";
@@ -461,6 +487,8 @@ inline void fill(const Status &st, OnionSysStats *rec) {
   rec->fg_eng = st.eng;
   rec->fg_gens = st.gens < 0 ? kGensUnknown : static_cast<uint8_t>(st.gens);
   rec->fg_ups = st.ups;
+  std::memcpy(rec->fg_ups_raw, st.ups_raw, sizeof(rec->fg_ups_raw));
+  rec->fg_ups_raw[sizeof(rec->fg_ups_raw) - 1] = '\0';
   rec->fg_base_x100 = detail::clamp16(st.base_x100);
   rec->fg_out_x100 = detail::clamp16(st.out_x100);
   rec->fg_hz_x100 = detail::clamp16(st.hz_x100);
@@ -705,6 +733,11 @@ inline bool format_ups(const OnionSysStats &s, char *buf, size_t n) {
     return false;
   buf[0] = '\0';
   const char *name = detail::upscaler_name(s.fg_ups);
+  char raw[sizeof(s.fg_ups_raw)];
+  std::memcpy(raw, s.fg_ups_raw, sizeof(raw));
+  raw[sizeof(raw) - 1] = '\0';
+  if (name == nullptr && raw[0] != '\0')
+    name = raw;
   const bool have_in = s.fg_rin_w && s.fg_rin_h;
   const bool have_out = s.fg_rout_w && s.fg_rout_h;
   if (name == nullptr && !have_in && !have_out)

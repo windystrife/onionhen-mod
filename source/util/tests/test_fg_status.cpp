@@ -192,7 +192,28 @@ int test_ups_text(void) {
   OnionSysStats r =
       rec_from("fg=1 ups=fsr4 rin=1920x1080 rout=2560x1440");
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4-SOLIZ 1080p \xE2\x86\x92 1440p", buf);
+
+  /* The full network: ups=fsr4full (12-06, hidden before this). */
+  r = rec_from("fg=1 ups=fsr4full rin=1920x1080 rout=2560x1440");
+  TEST_ASSERT_EQ_INT(fs::kUpsFsr4Full, r.fg_ups);
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p", buf);
+  /* No sizes yet: the name alone still shows. */
+  r = rec_from("fg=1 ups=fsr4full rin=0x0 rout=0x0");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4", buf);
+  /* A value this reader does not know: shown as sent, not hidden. */
+  r = rec_from("fg=1 ups=xess2 rin=1920x1080 rout=2560x1440");
+  TEST_ASSERT_EQ_INT(fs::kUpsUnknown, r.fg_ups);
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("XESS2 1080p \xE2\x86\x92 1440p", buf);
+  r = rec_from("fg=1 ups=very-long-name<>");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("VERY-LO", buf);
+  /* A known value leaves no raw name behind. */
+  r = rec_from("fg=1 ups=taa rin=2560x1440 rout=2560x1440");
+  TEST_ASSERT_EQ_INT(0, r.fg_ups_raw[0]);
 
   r = rec_from(kSample);
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
@@ -262,11 +283,11 @@ int test_render_from_status(void) {
   TEST_ASSERT_TRUE(!fs::render_from_status(&r));
   TEST_ASSERT_TRUE(!fs::render_from_status(nullptr));
 
-  /* ups=fsr4 from the F4 build. */
+  /* ups=fsr4 from the F4 build: the small network, FSR4-SOLIZ. */
   char buf[48];
   r = rec_from("v=1 seq=368 fg=0 ups=fsr4 rin=1920x1080 rout=3840x2160");
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 2160p", buf);
+  TEST_ASSERT_STREQ("FSR4-SOLIZ 1080p \xE2\x86\x92 2160p", buf);
   return 0;
 }
 
@@ -414,7 +435,7 @@ int test_f4s2_line(void) {
   TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("SDR 8-BIT", buf);
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p", buf);
+  TEST_ASSERT_STREQ("FSR4-SOLIZ 1080p \xE2\x86\x92 1440p", buf);
 
   /* Switching to 1440p in its menu, HDR on, FG not presenting (no real= /
    * total=: out= / base= stand in). */
@@ -423,7 +444,7 @@ int test_f4s2_line(void) {
   TEST_ASSERT_TRUE(fs::format_hdr(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("HDR 10-BIT", buf);
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
-  TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p (APPLYING)", buf);
+  TEST_ASSERT_STREQ("FSR4-SOLIZ 1080p \xE2\x86\x92 1440p (APPLYING)", buf);
   TEST_ASSERT_TRUE(fs::format_frames(r, true, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("80.0", buf);
   return 0;
@@ -433,6 +454,9 @@ int test_f4s2_line(void) {
 int test_ups_apply_state(void) {
   char buf[48];
   OnionSysStats r = rec_from("fg=0 ups=fsr4 rin=1920x1080 rout=2560x1440 ul=1");
+  TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
+  TEST_ASSERT_STREQ("FSR4-SOLIZ 1080p \xE2\x86\x92 1440p (APPLYING)", buf);
+  r = rec_from("fg=0 ups=fsr4full rin=1920x1080 rout=2560x1440 ul=1");
   TEST_ASSERT_TRUE(fs::format_ups(r, buf, sizeof(buf)));
   TEST_ASSERT_STREQ("FSR4 1080p \xE2\x86\x92 1440p (APPLYING)", buf);
   r = rec_from("fg=0 ups=off ul=2");

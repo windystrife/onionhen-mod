@@ -377,7 +377,8 @@ bool field_text(int f, const Sources &s, char *buf, size_t n, uint32_t *rgb) {
     onion::fg_status::format_fg(s.sys, buf, n);
     return true;
   case of::kUps:
-    /* "FSR4 1080p → 1440p", from the same file. */
+    /* "FSR4-SOLIZ 1080p → 1440p" / "FSR4 …" (full network), from the same
+     * file. */
     if (!sys_has(s, ONION_SYS_FG))
       return false;
     return onion::fg_status::format_ups(s.sys, buf, n);
