@@ -317,62 +317,33 @@ bool read_soc_power_w(float *out) {
   return false;
 }
 
-/* A libkernel function of this process, by name (sceKernelGetSocClock is not
- * in the link stubs; the FG tool's payload resolves it the same way). */
-void *libkernel_sym(const char *name) {
-  static const char *const kLibs[] = {"libkernel_sys.sprx", "libkernel.sprx",
-                                      "libkernel_web.sprx"};
-  for (const char *lib : kLibs) {
-    uint32_t h = 0;
-    if (kernel_dynlib_handle(getpid(), lib, &h) != 0)
-      continue;
-    const intptr_t a = kernel_dynlib_dlsym(getpid(), h, name);
-    if (a)
-      return reinterpret_cast<void *>(a);
-  }
-  return nullptr;
-}
-
 /**
- * APU W and GPU MHz read here, from this payload process, as the FG tool's
- * payload reads them (onion::fg_status::soc_power_w / soc_gpu_mhz). Its own
- * sensor line stops when its sampling loop ends (12-06: it decided the game
- * had closed 40 s into a session that ran 13 more minutes) and exists only
- * while its overlay switch is on; these readings need neither. 0 = not read.
+ * APU W read here, from this payload process, as the FG tool's payload reads
+ * it (onion::fg_status::soc_power_w). Its own sensor line stops when its
+ * sampling loop ends and exists only while its overlay switch is on; this
+ * reading needs neither. 0 = not read.
+ *
+ * GPU MHz is NOT read here (12-07): looking up sceKernelGetSocClock from this
+ * worker thread (20261206c/e) ran during the toolbox injection and the
+ * toolbox never came up when OnionHEN was loaded with a game running. GPU MHz
+ * comes from the FG tool's sensor line only, as before 20261206c.
  */
-void read_apu_sensors(uint16_t *apu_w, uint16_t *gpu_mhz) {
-  using ClockFn = int (*)(uint32_t *);
-  static bool resolved = false;
-  static ClockFn clock_fn = nullptr;
+uint16_t read_apu_power_w() {
   static bool logged = false;
-  if (!resolved) {
-    resolved = true;
-    clock_fn = reinterpret_cast<ClockFn>(libkernel_sym("sceKernelGetSocClock"));
-  }
-  *apu_w = 0;
-  *gpu_mhz = 0;
+  uint16_t apu_w = 0;
   uint64_t buf[16] = {};
-  int rc_pw = sceKernelGetSocPowerConsumption(buf);
+  const int rc_pw = sceKernelGetSocPowerConsumption(buf);
   if (rc_pw == 0) {
     uint32_t raw[32];
     std::memcpy(raw, buf, sizeof(raw));
-    *apu_w = static_cast<uint16_t>(onion::fg_status::soc_power_w(raw, 32));
-  }
-  int rc_clk = -1;
-  if (clock_fn) {
-    uint32_t dom[32] = {};
-    rc_clk = clock_fn(dom);
-    if (rc_clk == 0)
-      *gpu_mhz = static_cast<uint16_t>(onion::fg_status::soc_gpu_mhz(dom, 32));
+    apu_w = static_cast<uint16_t>(onion::fg_status::soc_power_w(raw, 32));
   }
   if (!logged) {
     logged = true;
-    LOG_INFO("overlay-stats: own APU sensors: power rc %#x -> %uW, soc clock "
-             "%s rc %#x -> %uMHz",
-             static_cast<unsigned>(rc_pw), static_cast<unsigned>(*apu_w),
-             clock_fn ? "found" : "NOT found", static_cast<unsigned>(rc_clk),
-             static_cast<unsigned>(*gpu_mhz));
+    LOG_INFO("overlay-stats: own APU power: rc %#x -> %uW",
+             static_cast<unsigned>(rc_pw), static_cast<unsigned>(apu_w));
   }
+  return apu_w;
 }
 
 /**
@@ -921,8 +892,8 @@ void *sys_stats_thread(void *args) noexcept {
     if (want_render && fg_fresh && onion::fg_status::render_from_status(&rec))
       bits |= ONION_SYS_RENDER;
 
-    /* APU W / GPU MHz: read here first (read_apu_sensors), the FG tool's
-     * sensor line when that fails. The CPU / GPU temperature, CPU use and fan
+    /* APU W: read here first (read_apu_power_w), the FG tool's sensor line
+     * when that fails. GPU MHz comes only from the line. The CPU / GPU temperature, CPU use and fan
      * that ShellUI falls back to come only from the line
      * (daemon_fg_status.cpp); without a fresh line they stay "not read". */
     if (of::mask_needs_sensors(mask)) {
@@ -933,14 +904,11 @@ void *sys_stats_thread(void *args) noexcept {
         rec.sens_cpu_pct = rec.sens_fan_pct = onion::fg_status::kByteUnknown;
       }
       bool own = false;
-      if (of::has(mask, of::kApuW) || of::has(mask, of::kGpuMhz)) {
-        uint16_t w = 0, mhz = 0;
-        read_apu_sensors(&w, &mhz);
+      if (of::has(mask, of::kApuW)) {
+        const uint16_t w = read_apu_power_w();
         if (w)
           rec.apu_w = w;
-        if (mhz)
-          rec.gpu_mhz = mhz;
-        own = w || mhz;
+        own = w != 0;
       }
       if (line || own)
         bits |= ONION_SYS_SENSORS;
