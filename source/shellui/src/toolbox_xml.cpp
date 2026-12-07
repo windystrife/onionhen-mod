@@ -40,12 +40,7 @@
 
 #include <onion/payload_identity.h>
 
-void escapeXML(std::string& input);
 bool get_running_app_tid(std::string& title_id, int& big_app_id);
-
-void escapeXML(std::string& input) {
-  input = ps5ui::escape(input);
-}
 
 namespace {
 
@@ -368,6 +363,8 @@ static bool overlay_fields_model(ps5ui::Node &model, bool bar) {
                                         : "overlay.fields.detail"));
   page.label(std::string(prefix) + "note",
              toolbox_i18n::tr("overlay.fields.note"));
+  page.label(std::string(prefix) + "gtavi_note",
+             toolbox_i18n::tr("overlay.fields.gtavi_note"));
   for (int g = 0; g < of::kGroupCount; ++g) {
     bool header = false;
     for (const of::FieldInfo &info : of::kFields) {
@@ -379,9 +376,11 @@ static bool overlay_fields_model(ps5ui::Node &model, bool bar) {
         header = true;
       }
       const std::string key = std::string("overlay.field.") + info.id;
+      std::string sub(bar ? info.bar_label : info.detail_label);
+      if (of::gtavi_only(info.field))
+        sub += std::string(" · ") + toolbox_i18n::tr("overlay.field.gtavi_only");
       page.toggle(std::string(prefix) + info.id, toolbox_i18n::tr(key.c_str()),
-                  of::has(mask, info.field),
-                  std::string(bar ? info.bar_label : info.detail_label));
+                  of::has(mask, info.field), sub);
     }
   }
   model = page.root();
@@ -900,6 +899,10 @@ void append_toolbox_game_group(ps5ui::Group& g) {
               kIconDownload, ps5ui::Style::None,
               toolbox_i18n::tr("cheats.repo.download.confirm"),
               toolbox_i18n::tr("cheats.repo.download.confirm_phrase"))
+      .toggle("id_unlock_hfr_vrr", toolbox_i18n::tr("display.unlock_hfr_vrr"),
+              toolbox_on("id_unlock_hfr_vrr"),
+              toolbox_i18n::tr("display.unlock_hfr_vrr.sub"), std::nullopt,
+              kIconGame)
       .toggle("id_force_120hz", toolbox_i18n::tr("display.force_120hz"),
               toolbox_on("id_force_120hz"),
               toolbox_i18n::tr("display.force_120hz.sub"), std::nullopt,

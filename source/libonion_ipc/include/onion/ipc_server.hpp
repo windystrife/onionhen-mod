@@ -20,8 +20,11 @@ along with this program; see the file COPYING. If not, see
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <pthread.h>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -43,6 +46,7 @@ struct IpcClientArgs {
   int socket = -1;
   int cl_nmb = 0;
   uint32_t request_id = 0;
+  int last_error = 0;
 };
 
 using IpcCommandHandler = void (*)(IpcClientArgs *client, std::string &msg,
@@ -56,9 +60,6 @@ int ipc_network_accept(int socket_fd);
 /** Connect to an AF_UNIX socket at @path. Returns fd >= 0, or -1. */
 int ipc_unix_connect(const char *path);
 
-/** Single recv (may be short). Prefer ipc_network_recv_full for frames. */
-int ipc_network_recv(int socket_fd, void *buffer, int32_t size);
-
 /**
  * Read exactly `size` bytes (loop on short reads / EINTR).
  * Returns size on success, 0 on clean EOF before any data, 0 < n < size on
@@ -69,7 +70,6 @@ int ipc_network_recv_full(int socket_fd, void *buffer, int32_t size);
 /** Send exactly `size` bytes (loop on short writes / EINTR). */
 int ipc_network_send_full(int socket_fd, const void *buffer, int32_t size);
 
-int ipc_network_send(int socket_fd, void *buffer, int32_t size);
 int ipc_network_close(int socket_fd);
 
 /** Send a 24-byte unified wire header followed by `payload` bytes. */
@@ -88,14 +88,20 @@ bool ipc_recv_frame(int socket_fd, wire::Channel expected_channel,
 std::string ipc_json_escape(const std::string &in);
 
 /**
- * JSON body for daemon/util replies.
- * Shape: {"res":N,"var":"..."} with `var` properly escaped.
+ * Send a DaemonRpc reply frame carrying `status` directly in FrameHeader::status
+ * and `payload` verbatim (single-layer JSON, UTF-8 text, raw binary, or empty).
  */
-std::string ipc_format_reply_body(bool error, const std::string &out_var);
+void ipc_reply_status(int sender_socket, DaemonCommands reply_cmd,
+                      IPC_Ret status, std::span<const uint8_t> payload = {},
+                      uint32_t explicit_request_id = 0);
 
-// Build {"res":N,"var":"..."} reply with the process's return command ordinal.
+void ipc_reply_status(int sender_socket, DaemonCommands reply_cmd,
+                      IPC_Ret status, std::string_view payload,
+                      uint32_t explicit_request_id = 0);
+
+/** Convenience wrapper mapping `error` to NO_ERROR / OPERATION_FAILED. */
 void ipc_reply(int sender_socket, DaemonCommands reply_cmd, bool error,
-               const std::string &out_var = "Nothing");
+               std::string_view payload = {});
 
 // Server loop options (passed by pointer into pthread entry).
 struct IpcServerOptions {
@@ -110,6 +116,9 @@ struct IpcServerOptions {
   //    down; accept() then returns and the loop re-listens on a fresh socket.
   std::atomic_bool *running = nullptr;
   std::atomic<int> *server_fd = nullptr;
+  // Bounded joinable worker pool size for executing assembled RPC frames while
+  // kqueue multiplexes listener + idle/reading client sockets (0 = inline).
+  size_t worker_threads = 4;
 };
 
 // pthread-compatible entry: arg must be IpcServerOptions* with static lifetime.
@@ -133,6 +142,40 @@ void ipc_release_listen_fd(std::atomic<int> *fd);
  * running. Used after a rest-mode resume, when the old socket may be dead.
  */
 void ipc_server_restart(IpcServerOptions *opts);
+
+/**
+ * Managed Unix IPC server with symmetric start() / stop() (pthread_join)
+ * contract backed by kqueue multiplexing + bounded joinable workers.
+ */
+class IpcServer final {
+public:
+  IpcServer(const char *socket_path, IpcCommandHandler handler,
+            DaemonCommands reply_cmd, const char *tag = "ipc",
+            size_t worker_threads = 4) noexcept;
+  ~IpcServer();
+
+  IpcServer(const IpcServer &) = delete;
+  IpcServer &operator=(const IpcServer &) = delete;
+
+  bool start() noexcept;
+  void stop() noexcept;
+  void restart() noexcept;
+
+  bool is_running() const noexcept {
+    return running_.load(std::memory_order_acquire);
+  }
+  bool is_listening() const noexcept {
+    return server_fd_.load(std::memory_order_acquire) >= 0;
+  }
+
+private:
+  mutable std::mutex lifecycle_mutex_;
+  std::atomic_bool running_{false};
+  std::atomic<int> server_fd_{-1};
+  IpcServerOptions opts_{};
+  pthread_t thread_{};
+  bool started_ = false;
+};
 
 } // namespace onion
 

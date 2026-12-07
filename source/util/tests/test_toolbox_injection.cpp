@@ -1,9 +1,13 @@
-/* Host tests for PID-bound, serialized Toolbox inject. */
+/* Host tests for PID-bound, serialized Toolbox inject & Rest Mode tracking. */
 #include "test_harness.h"
 #include "toolbox_injection.hpp"
 
+#include <onion/shellui_instance_lock.hpp>
+
 #include <atomic>
+#include <chrono>
 #include <thread>
+#include <unistd.h>
 
 using onion::ToolboxInject;
 using onion::ToolboxInjectionResult;
@@ -184,6 +188,114 @@ int test_resume_tracker_catches_deferred_exec_when_sleep_sample_missed() {
   return 0;
 }
 
+int test_shellui_exec_identity_rejects_npxs40087_helpers() {
+  TEST_ASSERT_TRUE(
+      onion::is_shellui_exec_identity(0, "SceShellUI", 0, "NPXS40087"));
+  /* Child helper processes inside NPXS40087 must never match as SceShellUI. */
+  TEST_ASSERT_TRUE(
+      !onion::is_shellui_exec_identity(0, "WebProcess", 0, "NPXS40087"));
+  TEST_ASSERT_TRUE(
+      !onion::is_shellui_exec_identity(0, "SceNKWebProcess", 0, "NPXS40087"));
+  TEST_ASSERT_TRUE(!onion::is_shellui_exec_identity(0, "", 0, "NPXS40087"));
+  TEST_ASSERT_TRUE(
+      !onion::is_shellui_exec_identity(0, nullptr, 0, "NPXS40087"));
+  /* Title-ID fallback only applies when process-name query itself failed. */
+  TEST_ASSERT_TRUE(onion::is_shellui_exec_identity(-1, "", 0, "NPXS40087"));
+  TEST_ASSERT_TRUE(!onion::is_shellui_exec_identity(-1, "", 0, "CUSA12345"));
+  TEST_ASSERT_TRUE(!onion::is_shellui_exec_identity(-1, "", -1, "NPXS40087"));
+  return 0;
+}
+
+int test_resume_tracker_distinguishes_awake_restart_from_rest_mode() {
+  onion::ToolboxResumeTracker tracker;
+
+  /* Boot and run 32 minutes awake without ever entering Rest Mode:
+   * a watchdog SceShellUI restart must NOT be treated as Rest Mode resume. */
+  TEST_ASSERT_TRUE(!tracker.poll_should_recover(false, true, 1000));
+  TEST_ASSERT_TRUE(!tracker.should_treat_exec_as_rest_resume(false, 1935000));
+
+  /* Enter standby -> transitional Unknown -> Working:
+   * Unknown transition must preserve standby history until Working arrives. */
+  TEST_ASSERT_TRUE(!tracker.poll_should_recover(true, false, 2000000));
+  TEST_ASSERT_TRUE(!tracker.poll_should_recover(false, false, 2000250));
+  TEST_ASSERT_TRUE(tracker.should_treat_exec_as_rest_resume(false, 2000300));
+  TEST_ASSERT_TRUE(tracker.poll_should_recover(false, true, 2000500));
+
+  /* NOTE_EXEC right after Working transition is a genuine Rest Mode resume,
+   * including a superseding NOTE_EXEC within the post-resume window. */
+  TEST_ASSERT_TRUE(tracker.should_treat_exec_as_rest_resume(false, 2001500));
+  tracker.complete_rest_resume_injection();
+  TEST_ASSERT_TRUE(tracker.should_treat_exec_as_rest_resume(false, 2005000));
+
+  /* Once the 30s post-resume window expires, an awake crash is NOT Rest Mode. */
+  const uint64_t after_window =
+      2000500 + onion::ToolboxResumeTracker::kPostResumeWindowMs + 1;
+  TEST_ASSERT_TRUE(!tracker.should_treat_exec_as_rest_resume(false,
+                                                             after_window));
+
+  /* NOTE_EXEC arriving on wake BEFORE the polling timer observes Working:
+   * treated as Rest Mode, and poll_should_recover still fires once for IPC. */
+  TEST_ASSERT_TRUE(!tracker.poll_should_recover(true, false, 3000000));
+  TEST_ASSERT_TRUE(tracker.should_treat_exec_as_rest_resume(false, 3005000));
+  TEST_ASSERT_TRUE(tracker.poll_should_recover(false, true, 3005200));
+  return 0;
+}
+
+int test_interruptible_inject_aborts_promptly_when_target_dies() {
+  reset_toolbox_marker();
+  ToolboxInject injector;
+  constexpr pid_t kPid = 4600;
+  std::atomic<int> abort_checks{0};
+
+  const auto start = std::chrono::steady_clock::now();
+  const auto outcome = injector.inject(
+      []() -> pid_t { return kPid; },
+      [](pid_t) -> bool { return true; },
+      /*timeout_ms=*/5000, /*poll_ms=*/50, kPid,
+      [&]() noexcept { return ++abort_checks >= 2; });
+  const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start)
+          .count();
+
+  TEST_ASSERT_TRUE(outcome.result == ToolboxInjectionResult::TargetChanged);
+  TEST_ASSERT_TRUE(elapsed_ms < 1000);
+  TEST_ASSERT_TRUE(!onion_ready_is_set(ONION_READY_TOOLBOX));
+  return 0;
+}
+
+int test_shellui_instance_lock_prevents_same_pid_double_injection() {
+  const char *lock_path = ONION_SYSTEM_TMP_ROOT "/test_shellui_instance.lock";
+  unlink(lock_path);
+
+  onion::ShelluiInstanceLock first;
+  TEST_ASSERT_TRUE(first.try_acquire(5100, lock_path) ==
+                   onion::ShelluiInstanceLock::Result::Acquired);
+  TEST_ASSERT_TRUE(first.holds_lock());
+
+  /* Second mapping inside the same live SceShellUI PID must be rejected. */
+  onion::ShelluiInstanceLock duplicate;
+  TEST_ASSERT_TRUE(duplicate.try_acquire(5100, lock_path) ==
+                   onion::ShelluiInstanceLock::Result::AlreadyActiveInSamePid);
+  TEST_ASSERT_TRUE(!duplicate.holds_lock());
+
+  /* Replacement SceShellUI PID waits briefly for dying peer fd teardown. */
+  std::thread releaser([&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    first.release();
+  });
+
+  onion::ShelluiInstanceLock replacement;
+  TEST_ASSERT_TRUE(replacement.try_acquire(5101, lock_path) ==
+                   onion::ShelluiInstanceLock::Result::Acquired);
+  TEST_ASSERT_TRUE(replacement.holds_lock());
+  releaser.join();
+
+  replacement.release();
+  unlink(lock_path);
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_toolbox_injection_suite(void) {
@@ -203,5 +315,17 @@ extern "C" int test_toolbox_injection_suite(void) {
   failures += onion_test_run(
       "toolbox_injection.resume_tracker_deferred_exec",
       test_resume_tracker_catches_deferred_exec_when_sleep_sample_missed);
+  failures += onion_test_run(
+      "toolbox_injection.exec_identity_rejects_helpers",
+      test_shellui_exec_identity_rejects_npxs40087_helpers);
+  failures += onion_test_run(
+      "toolbox_injection.awake_restart_vs_rest_mode",
+      test_resume_tracker_distinguishes_awake_restart_from_rest_mode);
+  failures += onion_test_run(
+      "toolbox_injection.interruptible_abort",
+      test_interruptible_inject_aborts_promptly_when_target_dies);
+  failures += onion_test_run(
+      "toolbox_injection.instance_lock_same_pid_guard",
+      test_shellui_instance_lock_prevents_same_pid_double_injection);
   return failures;
 }

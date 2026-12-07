@@ -14,6 +14,8 @@
 </p>
 
 <p align="center">
+  <b><a href="#onionhen-mod">Mod</a></b>
+  ·
   <b><a href="#features">Features</a></b>
   ·
   <b><a href="#run">Run</a></b>
@@ -56,6 +58,76 @@
 </p>
 
 <br>
+
+# OnionHEN Mod
+
+This fork adds a field-driven in-game overlay to OnionHEN. It is based on
+upstream **v1.0.0-beta3** (`446944d`, "eliminate ShellUI UI-thread hangs and
+false Rest Mode recovery"). That is the last commit upstream published under
+GPL-3.0. Upstream went closed-source on 2026-12-07: `main` now holds only a
+README, and the `v1.0.0-beta3` tag points there. This repository keeps the
+GPL source and the mod on top of it.
+
+### What the mod changes
+
+- **Three overlay layouts**, picked in *Toolbox → Monitoring & Display → Overlay style*:
+  - **Compact** (vi: Gọn): one line.
+  - **Detailed** (vi: Chi tiết): columns grouped PERF / CPU / GPU / MEM / PWR / NET / SYS.
+  - **FPS only** (vi: Chỉ FPS): FPS and frame time only.
+- **Per-field toggles** for the Compact and Detailed layouts. They are stored as
+  names in `overlay.bar_fields` / `overlay.detail_fields`, so old configs keep
+  working when fields are added.
+- **Frame pacing:** FT, 1% / 0.1% low, max, P50 / P95 / P99, stutter count,
+  FPS at v-sync, FPS source.
+- **System readings:**
+  - RES and RENDER (the game's output and internal render resolution).
+  - RSS, THREADS, PROC.
+  - CPU THREAD and GAME CPU (per-thread CPU time of the running title).
+  - PWR, POWER TIME, BOOTS, PWRCAUSE.
+  - NET, TID, APP VER, GAME SDK, FW, MODEL, UPTIME, KSTUFF, USER, APU POWER.
+- **Colours:** temperatures and fan duty turn amber or red as they rise
+  (70 / 85 °C, 70 / 90 %).
+
+### GTA VI-only fields
+
+Some fields come from the FSR4 / frame-generation payload's status file,
+`/data/ps5-fg-status.txt`. That payload runs only in GTA VI (`PPSA38500`):
+
+- FG, UPSCALE
+- FRAME TOTAL, FRAME REAL, FRAME GEN
+- OUTPUT (HDR / SDR)
+- DRAWS, GPU TIME, PRIMS
+- GPU CLOCK
+
+The overlay hides these fields in every other title, even when an old status
+file is still fresh. In the field menu they are marked **GTA VI only**. To
+support another title ID, add it to `kGtaViTitleIds` in
+`source/libonion_settings/include/onion/overlay_fields.hpp`.
+
+DRAWS and PRIMS are counted by the FG payload, not by OnionHEN. A `~` before
+DRAWS means the figure is a lower bound.
+
+### Install
+
+Load `OnionHEN.elf` (`build/bin/OnionHEN.elf`) the same way as stock OnionHEN, for example with a payload
+manager or `elfldr` on port 9021. The mod keeps upstream's settings file;
+`overlay.layout`, `overlay.bar_fields` and `overlay.detail_fields` are added
+to it.
+
+### Mod log
+
+| Date | Change |
+|---|---|
+| 2026-12-07 | Rebased onto upstream v1.0.0-beta3 (`446944d`): runtime singleton, kqueue housekeeping, event-driven FPS sampler, LLVM 18 / Python packer build. GTA VI-only fields are hidden in other titles and marked in the field menu. |
+| 2026-12-07 | Hang fix: the stats thread no longer looks up `sceKernelGetSocClock`. Toolbox opens again with the overlay on. |
+| 2026-12-06 | DRAWS / GPU TIME / PRIMS from the FG status line. UPS shows FSR4 full. APU W and GPU MHz read by the mod itself. FG rates sit next to FPS, with one decimal. |
+| 2026-12-06 | GEN, OUTPUT (HDR / SDR), STARTING / APPLYING states. Warm and hot colours. Status-line format of FSR4 build F4s2 pinned. |
+| 2026-12-06 | APU W, GPU MHz, FRAME and REAL from the FG tool's files. |
+| 2026-12-04 | FG / UPS fields from the frame-generation status file. RENDER takes the upscaler input while the file is fresh. |
+| 2026-12-04 | DRAWS: draw calls per frame counted from inside the title (`plugins/drawstat`). Plugin loads are rationed after the first hardware run crashed a title. |
+| 2026-12-03 | CPU THREAD / GAME CPU: per-thread CPU time of the title. |
+| 2026-12-02 | RENDER: internal resolution from depth-bound passes in the GPU context-register shadow, held through menus. THREADS / RSS fix. |
+| 2026-12-01 | First mod release: field-driven overlay (Compact / Detailed / FPS only layouts, per-field toggles), frame-pacing fields, RES. |
 
 # Features
 
@@ -230,7 +302,8 @@ For example, a `CUSA00001_01.00.xml` file can contain:
 | [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) | Prospero compiler, target headers, runtime, and CMake wrapper |
 | CMake 3.20+ and Ninja | Configure and build the payload graph |
 | Clang / LLVM | Compile the `x86_64-sie-ps5` targets |
-| `lzma` or `xz` | Compress the bootstrapper |
+| Python 3 | Generate i18n catalogs and LZMA-pack the bootstrapper |
+| `rsvg-convert` or ImageMagick | Rasterize SVG menu icons |
 | Git | Check out the source tree |
 
 ### Full build
@@ -287,8 +360,11 @@ make -C source/util/tests clean
 make -C source/util/tests test -j8
 ```
 
-Linking the host tests needs Keystone on `KEYSTONE_PREFIX`
-(default: `/opt/homebrew`).
+Linking the host tests needs Keystone (auto-detected via `pkg-config` or
+`/opt/homebrew`, `/usr/local`, `/usr`; override with `KEYSTONE_PREFIX=...`).
+On Linux, run `scripts/install-libkqueue.sh` first. The distro `libkqueue`
+package does not report a new file in a watched directory, so the
+directory-watch tests fail.
 
 <br>
 
@@ -357,7 +433,6 @@ Firmware-specific package support still needs console validation.
 | --- | --- |
 | [`scripts/daemon_log.py`](scripts/daemon_log.py) | Stream daemon logs; use [`scripts/capture_klog.py`](scripts/capture_klog.py) to capture kernel logs |
 | [`scripts/shutdown_onion.py`](scripts/shutdown_onion.py) | Shut down the OnionHEN userland stack without killing `kstuff` |
-| [`scripts/ps5_cmake.sh`](scripts/ps5_cmake.sh) | Run CMake through the PS5 payload SDK |
 | [`scripts/sync_dependencies.sh`](scripts/sync_dependencies.sh) | Fetch or build external payload inputs |
 
 <br>

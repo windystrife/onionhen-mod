@@ -1,11 +1,10 @@
 /* Copyright (C) 2025 OnionHEN / LightningMods — OnPress overlay domain */
 #include "onpress.hpp"
 #include "overlay_mod.hpp"
+#include "overlay_runtime.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <unistd.h>
-
-void RemoveGameWidget(RemoveWidget widget);
 
 /**
  * OnionHEN Mod: the stock six-segment bar is replaced by the field-driven
@@ -16,6 +15,7 @@ void rebuild_overlay_bar() {
   RemoveGameWidget(REMOVE_ALL_OVERLAYS);
   apply_overlay_layout();
   onion::shellui::overlay_mod::rebuild();
+  onion::shellui::shellui_overlay_notify_rebuilt(shellui_overlay_snapshot());
 }
 
 static OnPressResult id_overlay_layout(OnPressContext &ctx) {

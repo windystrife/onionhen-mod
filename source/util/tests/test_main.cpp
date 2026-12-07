@@ -48,6 +48,7 @@ extern "C" int test_toolbox_helpers_suite(void);
 extern "C" int test_toolbox_i18n_suite(void);
 extern "C" int test_overlay_text_metrics_suite(void);
 extern "C" int test_overlay_layout_suite(void);
+extern "C" int test_overlay_bar_cache_suite(void);
 extern "C" int test_overlay_mod_suite(void);
 extern "C" int test_pm4_scan_suite(void);
 extern "C" int test_ctx_shadow_suite(void);
@@ -118,6 +119,7 @@ int main() {
   failures += test_toolbox_i18n_suite();
   failures += test_overlay_text_metrics_suite();
   failures += test_overlay_layout_suite();
+  failures += test_overlay_bar_cache_suite();
   failures += test_overlay_mod_suite();
   failures += test_pm4_scan_suite();
   failures += test_ctx_shadow_suite();

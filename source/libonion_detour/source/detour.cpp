@@ -132,25 +132,6 @@ bool compare_exchange_patch(uintptr_t address,
 
 } // namespace
 
-void ReadMemory(uint64_t address, void *buffer, int length) {
-  memcpy(buffer, reinterpret_cast<void *>(address), length);
-}
-
-void WriteMemory(uint64_t address, void *buffer, int length) {
-  memcpy(reinterpret_cast<void *>(address), buffer, length);
-}
-
-void PatchInJump(uint64_t address, void *destination) {
-  if (!address || !destination) {
-    return;
-  }
-  (void)DetourFunction(address, destination);
-}
-
-bool PrepareDetour(uint64_t address, void *destination, DetourHandle *handle) {
-  return PrepareDetour(address, destination, handle, true);
-}
-
 bool PrepareDetour(uint64_t address, void *destination, DetourHandle *handle,
                    bool log_failure) {
   if (!address || !destination || !handle) {
@@ -228,10 +209,6 @@ bool PrepareDetour(uint64_t address, void *destination, DetourHandle *handle,
   return true;
 }
 
-bool CommitDetour(DetourHandle *handle) {
-  return CommitDetour(handle, true);
-}
-
 bool CommitDetour(DetourHandle *handle, bool log_failure) {
   if (!handle || !handle->prepared || handle->committed) {
     return false;
@@ -265,13 +242,43 @@ void AbortDetour(DetourHandle *handle) {
   *handle = DetourHandle{};
 }
 
-bool InstallDetour(uint64_t address, void *destination,
-                   void **original_storage) {
-  return InstallDetour(address, destination, original_storage, true);
+bool RevertDetour(DetourHandle *handle, bool log_failure) {
+  if (!handle || !handle->committed || !handle->target) {
+    return false;
+  }
+
+  onion_x64_atomic_patch restore{};
+  if (!onion_x64_build_restore_patch(handle->target, &handle->patch,
+                                     &restore)) {
+    return false;
+  }
+
+  if (mprotect_range_rwx(handle->target, ONION_X64_ATOMIC_PATCH_SIZE) < 0) {
+    if (log_failure) {
+      LOG_ERROR("RevertDetour: failed to mprotect target: %#02lx",
+                handle->target);
+    }
+    return false;
+  }
+
+  if (!compare_exchange_patch(handle->target, restore)) {
+    if (log_failure) {
+      LOG_ERROR("RevertDetour: target modified since install: %#02lx",
+                handle->target);
+    } else {
+      LOG_DEBUG("RevertDetour: target modified since install: %#02lx",
+                handle->target);
+    }
+    return false;
+  }
+
+  handle->committed = false;
+  return true;
 }
 
-bool InstallDetour(uint64_t address, void *destination,
-                   void **original_storage, bool log_failure) {
+bool InstallDetourWithHandle(uint64_t address, void *destination,
+                             void **original_storage, DetourHandle *out_handle,
+                             bool log_failure) {
   DetourHandle handle{};
   if (!PrepareDetour(address, destination, &handle, log_failure)) {
     return false;
@@ -291,14 +298,15 @@ bool InstallDetour(uint64_t address, void *destination,
     AbortDetour(&handle);
     return false;
   }
+
+  if (out_handle) {
+    *out_handle = handle;
+  }
   return true;
 }
 
-void *DetourFunction(uint64_t address, void *destination) {
-  return DetourFunction(address, destination, true);
-}
-
-void *DetourFunction(uint64_t address, void *destination, bool log_failure) {
+void *DetourFunctionWithHandle(uint64_t address, void *destination,
+                               DetourHandle *out_handle, bool log_failure) {
   DetourHandle handle{};
   if (!PrepareDetour(address, destination, &handle, log_failure)) {
     return nullptr;
@@ -306,6 +314,9 @@ void *DetourFunction(uint64_t address, void *destination, bool log_failure) {
   if (!CommitDetour(&handle, log_failure)) {
     AbortDetour(&handle);
     return nullptr;
+  }
+  if (out_handle) {
+    *out_handle = handle;
   }
   return handle.trampoline;
 }

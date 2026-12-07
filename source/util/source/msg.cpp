@@ -42,28 +42,11 @@ int sceSystemServiceLoadExec(const char *path, const char *arg);
 #include <sys/stat.h>
 #include <fstream>
 #include <memory>
-#include <sfo.hpp>
 #include <sstream>
 #include <onion/platform.h>
 
-// pop -Winfinite-recursion error for this func for clang
-#define MB(x) ((size_t)(x) << 20)
-#define READ_SIZE 0x1024
-
-extern int shellui_pid_for_comp;
-extern uintptr_t code_addr;
-
-
-extern "C" int launch_app(const char *title_id);
-
-void reply(int sender_socket, bool error, std::string out_var = "Nothing") {
+void reply(int sender_socket, bool error, std::string out_var = {}) {
   onion::ipc_reply(sender_socket, BREW_UTIL_RETURN_VALUE, error, out_var);
-}
-
-// Callback function to write received data
-size_t write_callback(void *contents, size_t size, size_t nmemb, void *userp) {
-  FILE *fp = (FILE *)userp;
-  return fwrite(contents, size, nmemb, fp);
 }
 
 /* handle_ipc → ipc_handle.cpp */
@@ -75,32 +58,12 @@ static void handle_ipc_adapt(onion::IpcClientArgs *client, std::string &msg,
   handle_ipc(client, msg, cmd);
 }
 
-static std::atomic_bool g_util_ipc_running{true};
-static std::atomic<int> g_util_ipc_server_fd{-1};
+static onion::IpcServer g_util_ipc_server(UTIL_IPC_SOC, handle_ipc_adapt,
+                                          BREW_UTIL_RETURN_VALUE, "util",
+                                          /*worker_threads=*/4);
 
-static onion::IpcServerOptions g_util_ipc_opts = {
-    UTIL_IPC_SOC,
-    handle_ipc_adapt,
-    BREW_UTIL_RETURN_VALUE,
-    true,
-    "util",
-    &g_util_ipc_running,
-    &g_util_ipc_server_fd,
-};
+bool start_util_ipc_server() { return g_util_ipc_server.start(); }
 
-void *ipc_loop(void *args) {
-  (void)args;
-  return onion::ipc_server_loop(&g_util_ipc_opts);
-}
+void restart_util_ipc_server() { g_util_ipc_server.restart(); }
 
-void restart_util_ipc_server() {
-  onion::ipc_server_restart(&g_util_ipc_opts);
-}
-
-void stop_util_ipc_server() {
-  onion::ipc_server_stop(&g_util_ipc_opts);
-}
-
-bool util_ipc_is_listening() {
-  return g_util_ipc_server_fd.load(std::memory_order_acquire) >= 0;
-}
+bool util_ipc_is_listening() { return g_util_ipc_server.is_listening(); }

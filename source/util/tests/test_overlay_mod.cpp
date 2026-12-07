@@ -162,6 +162,31 @@ int test_stats_record_layout() {
   return 0;
 }
 
+int test_gtavi_only_fields() {
+  /* GTA VI is matched by the full title ID, also inside a 16-byte record. */
+  TEST_ASSERT_TRUE(of::title_is_gtavi("PPSA38500"));
+  const char record_tid[16] = {'P', 'P', 'S', 'A', '3', '8', '5', '0', '0'};
+  TEST_ASSERT_TRUE(of::title_is_gtavi(record_tid));
+  TEST_ASSERT_TRUE(!of::title_is_gtavi("PPSA38501"));
+  TEST_ASSERT_TRUE(!of::title_is_gtavi("PPSA3850"));
+  TEST_ASSERT_TRUE(!of::title_is_gtavi("PPSA385000"));
+  TEST_ASSERT_TRUE(!of::title_is_gtavi(""));
+  TEST_ASSERT_TRUE(!of::title_is_gtavi(nullptr));
+  /* Everything from the FG tool's status line is GTA VI only, plus GPU MHz;
+   * the fields OnionHEN reads itself are not. */
+  TEST_ASSERT_EQ_U64(of::kFgStatusFieldsMask,
+                     of::kGtaViOnlyFieldsMask & of::kFgStatusFieldsMask);
+  TEST_ASSERT_TRUE(of::gtavi_only(of::kUps));
+  TEST_ASSERT_TRUE(of::gtavi_only(of::kDraws));
+  TEST_ASSERT_TRUE(of::gtavi_only(of::kPrims));
+  TEST_ASSERT_TRUE(of::gtavi_only(of::kGpuMhz));
+  TEST_ASSERT_TRUE(!of::gtavi_only(of::kFps));
+  TEST_ASSERT_TRUE(!of::gtavi_only(of::kApuW));
+  TEST_ASSERT_TRUE(!of::gtavi_only(of::kRender));
+  TEST_ASSERT_TRUE(!of::gtavi_only(of::kCpuTemp));
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_overlay_mod_suite(void) {
@@ -177,6 +202,7 @@ extern "C" int test_overlay_mod_suite(void) {
                              test_frame_stats_percentiles_and_stutter);
   failures += onion_test_run("overlay_mod.frame_stats_split_resync",
                              test_frame_stats_split_and_resync);
+  failures += onion_test_run("overlay_mod.gtavi_only", test_gtavi_only_fields);
   failures += onion_test_run("overlay_mod.record_layout",
                              test_stats_record_layout);
   return failures;

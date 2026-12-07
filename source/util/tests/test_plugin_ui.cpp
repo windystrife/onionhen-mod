@@ -4,8 +4,11 @@
 #include "dynamic_ui_runtime.hpp"
 #include "ps5_settings_ui.hpp"
 #include "plugin_ipc_server.hpp"
+#include "plugin_host_services.hpp"
+#include "plugin_ui_bridge_client.hpp"
 #include "plugin_ui_bridge_server.hpp"
 #include <onion/ipc_server.hpp>
+#include <onion/platform.h>
 #include <onion/plugin_session.hpp>
 #include <onion/plugin_ui.hpp>
 #include <onion/plugin_ui_bridge.hpp>
@@ -16,6 +19,7 @@
 #include <map>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -1000,6 +1004,139 @@ int test_plugin_ipc_disconnect_owner_unblocks_fast_reload(void) {
   return 0;
 }
 
+int test_plugin_ui_bridge_client_stoppable_lifecycle() {
+  onion::shellui::dynamic_ui::configure(0x09000000);
+  onion::shellui::dynamic_ui::replace_snapshot({});
+  mkdir(ONION_SYSTEM_TMP_ROOT, 0777);
+  mkdir(ONION_SYSTEM_TMP_IPC_ROOT, 0777);
+  (void)unlink(ONION_SYSTEM_TMP_SHELLUI_PLUGIN_SOCKET);
+
+  /* Case 1: Stop while backing off with no daemon listener must wake and join
+   * promptly instead of sleeping out a full 1s backoff or spinning forever. */
+  TEST_ASSERT_TRUE(onion::shellui::plugin_ui_bridge::start());
+  TEST_ASSERT_TRUE(onion::shellui::plugin_ui_bridge::is_running());
+  usleep(30 * 1000);
+  const auto stop_t0 = std::chrono::steady_clock::now();
+  onion::shellui::plugin_ui_bridge::stop();
+  const auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - stop_t0)
+                           .count();
+  TEST_ASSERT_TRUE(!onion::shellui::plugin_ui_bridge::is_running());
+  TEST_ASSERT_TRUE(stop_ms < 500);
+
+  /* Case 2: Full end-to-end connect, snapshot receive, action dispatch, and
+   * clean stop/join while blocked in recv(). */
+  onion::plugin_ui::Registry registry;
+  onion::plugin_ui::ProtocolBroker broker(registry);
+  const auto reg_resp = broker.dispatch(
+      "TEST00001", static_cast<uint16_t>(onion::plugin_ui::WireCommand::Register),
+      make_document());
+  TEST_ASSERT_EQ_INT(static_cast<int>(onion::plugin_ui::Status::Ok),
+                     static_cast<int>(reg_resp.status));
+  TEST_ASSERT_EQ_U64(8u, reg_resp.data.size());
+  const uint64_t handle = read_u64(reg_resp.data);
+  const auto snap = registry.snapshot();
+  const auto *entry = snap.find(handle);
+  TEST_ASSERT_TRUE(entry && entry->document);
+
+  TEST_ASSERT_TRUE(onion::daemon::plugin_ui_bridge::start(broker, registry));
+  TEST_ASSERT_TRUE(onion::shellui::plugin_ui_bridge::start());
+
+  bool synced = false;
+  for (int i = 0; i < 100; ++i) {
+    if (!onion::shellui::dynamic_ui::plugin_settings_links().empty()) {
+      synced = true;
+      break;
+    }
+    usleep(10 * 1000);
+  }
+  TEST_ASSERT_TRUE(synced);
+
+  /* Render advanced page -> dispatch reload action over live bridge client ->
+   * verify daemon event queue receives it. */
+  std::string xml;
+  const std::string advanced_res =
+      onion::shellui::dynamic_ui::resource_name(*entry->document, "advanced");
+  TEST_ASSERT_TRUE(
+      onion::shellui::dynamic_ui::render_resource(advanced_res, xml));
+  const std::string reload_id =
+      onion::shellui::dynamic_ui::control_id(*entry->document, "reload");
+  const auto dispatch_res =
+      onion::shellui::dynamic_ui::dispatch_control(reload_id, "");
+  TEST_ASSERT_EQ_INT(
+      static_cast<int>(onion::shellui::dynamic_ui::DispatchResult::Accepted),
+      static_cast<int>(dispatch_res));
+
+  bool action_delivered = false;
+  for (int i = 0; i < 100; ++i) {
+    const auto polled =
+        onion::daemon::plugin_ui_bridge::event_source().poll("TEST00001");
+    if (polled.status == onion::plugin_ui::Status::Ok) {
+      action_delivered = true;
+      break;
+    }
+    usleep(10 * 1000);
+  }
+  TEST_ASSERT_TRUE(action_delivered);
+
+  onion::shellui::plugin_ui_bridge::stop();
+  TEST_ASSERT_TRUE(!onion::shellui::plugin_ui_bridge::is_running());
+  TEST_ASSERT_TRUE(onion::shellui::dynamic_ui::plugin_settings_links().empty());
+
+  onion::daemon::plugin_ui_bridge::stop();
+  return 0;
+}
+
+int test_plugin_host_config_store_persistence_and_rollback(void) {
+  using onion::daemon::plugin_host::ConfigStore;
+  using onion::plugin_ui::Status;
+
+  const std::string base =
+      "/tmp/oh_plugin_cfg_" + std::to_string(static_cast<int>(getpid()));
+  (void)rmtree(base.c_str());
+
+  /* Missing nested directory is created automatically and written atomically. */
+  const std::string cfg_root = base + "/plugins/config";
+  {
+    ConfigStore store(cfg_root);
+    TEST_ASSERT_EQ_INT(static_cast<int>(Status::Ok),
+                       static_cast<int>(store.set("FTPSRV01", "port", "2121")));
+    TEST_ASSERT_EQ_INT(
+        static_cast<int>(Status::InvalidArgument),
+        static_cast<int>(store.set("../escape", "port", "2121")));
+  }
+  {
+    ConfigStore reloaded(cfg_root);
+    std::vector<uint8_t> val;
+    TEST_ASSERT_EQ_INT(static_cast<int>(Status::Ok),
+                       static_cast<int>(reloaded.get("FTPSRV01", "port", val)));
+    const std::string text(val.begin(), val.end());
+    TEST_ASSERT_STREQ("2121", text.c_str());
+  }
+
+  /* Obstructed directory reports Status::IoError and rolls back in-memory cache
+   * instead of silently returning Status::Ok. */
+  const std::string blocker_file = base + "/blocker";
+  const int bfd =
+      open(blocker_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  TEST_ASSERT_TRUE(bfd >= 0);
+  close(bfd);
+
+  ConfigStore broken_store(blocker_file + "/config");
+  const Status fail_status = broken_store.set("FTPSRV01", "port", "9999");
+  TEST_ASSERT_EQ_INT(static_cast<int>(Status::IoError),
+                     static_cast<int>(fail_status));
+  TEST_ASSERT_EQ_INT(-2, onion::plugin_session::wire_status(fail_status));
+
+  std::vector<uint8_t> after_fail;
+  TEST_ASSERT_EQ_INT(
+      static_cast<int>(Status::NotFound),
+      static_cast<int>(broken_store.get("FTPSRV01", "port", after_fail)));
+
+  (void)rmtree(base.c_str());
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_plugin_ui_suite(void) {
@@ -1032,5 +1169,11 @@ extern "C" int test_plugin_ui_suite(void) {
   failures += onion_test_run(
       "plugin_ui_disconnect_owner_fast_reload",
       test_plugin_ipc_disconnect_owner_unblocks_fast_reload);
+  failures += onion_test_run(
+      "plugin_ui_bridge_client_stoppable_lifecycle",
+      test_plugin_ui_bridge_client_stoppable_lifecycle);
+  failures += onion_test_run(
+      "plugin_ui_config_store_persistence_and_rollback",
+      test_plugin_host_config_store_persistence_and_rollback);
   return failures;
 }

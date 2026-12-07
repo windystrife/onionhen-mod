@@ -14,7 +14,8 @@ features, usage, configuration, and credits.
 | `shellui/` | Toolbox / ShellUI hooks |
 | `i18n/` | Shared Toolbox / notification locale catalogs (see [its README](i18n/README.md)) |
 | `unpacker/` | Payload unpacker |
-| `libhijacker/`, `libNineS/`, `libNidResolver/`, `libonion_sprx/` | Internal static libs |
+| `onion_elfldr_server/` | Private runtime loader on port 9020 |
+| `libNineS/`, `libonion_*` | Internal static libs (`elfldr`, `proc`, `ipc`, `settings`, `platform`, `detour`, `fps`, `patch`, `payload`, `conflict`, `sprx`, `rtld`, `lifecycle`, `plugin_*`, `ready`) |
 | `include/` | Shared headers |
 | `common/` | Shared low-level implementations |
 | `platform/ps5/stubs/` | PS5 system-library link stubs |
@@ -35,18 +36,24 @@ export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk
 ./scripts/build.sh
 ```
 
-Stages external embeds, then shellui → daemon/util → bootstrapper → unpacker.
+Configures with `prospero-cmake` and builds all libraries, `shellui`, `onion_elfldr_server`, `daemon`, `util`, `bootstrapper` (LZMA packed), and `OnionHEN.elf` in one Ninja pass.
 See [`../third_party/README.md`](../third_party/README.md) and
 `./scripts/build.sh --help`.
 
-Manual CMake:
+Manual CMake (from `source/CMakePresets.json` or SDK wrappers):
 
 ```bash
-./scripts/ps5_cmake.sh -S source -B build -G Ninja
+# Configure & build with a preset (ps5-debug or ps5-release)
+cmake -S source --preset ps5-debug
+cmake --build build/ps5-debug
+
+# Or directly via the SDK CMake wrapper
+"$PS5_PAYLOAD_SDK/bin/prospero-cmake" -S source -B build -G Ninja
 cmake --build build
 ```
 
-Build products go under `build/bin/` and `build/lib/` (repo root; gitignored).
+Preset builds write to `build/<preset>/bin/` and `build/<preset>/lib/`;
+manual `-B build` builds write under `build/bin/` and `build/lib/`.
 
 ## Further reading
 

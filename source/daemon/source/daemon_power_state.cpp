@@ -24,6 +24,8 @@ std::mutex g_power_state_mutex;
 intptr_t g_state_event_flag = -1;
 int g_last_open_error = 0;
 DaemonPowerState g_last_reported_state = DaemonPowerState::Unknown;
+unsigned int g_last_reported_code = 0;
+bool g_in_standby_cycle = false;
 
 const char *state_name(DaemonPowerState state) {
   switch (state) {
@@ -60,7 +62,13 @@ bool ensure_event_flag_locked() {
   return true;
 }
 
-DaemonPowerState read_state_locked() {
+DaemonPowerState read_state_locked(uint64_t *raw_pattern_out,
+                                   unsigned int *code_out) {
+  if (raw_pattern_out)
+    *raw_pattern_out = 0;
+  if (code_out)
+    *code_out = 0;
+
   if (!ensure_event_flag_locked()) {
     return DaemonPowerState::Unknown;
   }
@@ -75,7 +83,13 @@ DaemonPowerState read_state_locked() {
     return DaemonPowerState::Unknown;
   }
 
-  switch (static_cast<unsigned int>(pattern & kStateMask)) {
+  const unsigned int code = static_cast<unsigned int>(pattern & kStateMask);
+  if (raw_pattern_out)
+    *raw_pattern_out = pattern;
+  if (code_out)
+    *code_out = code;
+
+  switch (code) {
   case kStateWorking:
     return DaemonPowerState::Working;
   case kStateMainOnStandby:
@@ -87,14 +101,31 @@ DaemonPowerState read_state_locked() {
   }
 }
 
+void update_standby_cycle_locked(DaemonPowerState state) noexcept {
+  if (state == DaemonPowerState::SuspendOnGoing ||
+      state == DaemonPowerState::MainOnStandby) {
+    g_in_standby_cycle = true;
+  } else if (state == DaemonPowerState::Working) {
+    g_in_standby_cycle = false;
+  }
+}
+
 } // namespace
 
 DaemonPowerState daemon_power_state_get() {
   std::lock_guard<std::mutex> lock(g_power_state_mutex);
-  const DaemonPowerState state = read_state_locked();
-  if (state != g_last_reported_state) {
-    LOG_INFO("rest: power state -> %s", state_name(state));
+  uint64_t raw_pattern = 0;
+  unsigned int code = 0;
+  const DaemonPowerState state = read_state_locked(&raw_pattern, &code);
+  update_standby_cycle_locked(state);
+  if (state != g_last_reported_state ||
+      (state == DaemonPowerState::Unknown && code != g_last_reported_code)) {
+    LOG_INFO("rest: power state -> %s (code=%u raw=0x%llx standby_cycle=%d)",
+             state_name(state), code,
+             static_cast<unsigned long long>(raw_pattern),
+             g_in_standby_cycle ? 1 : 0);
     g_last_reported_state = state;
+    g_last_reported_code = code;
   }
   return state;
 }
@@ -106,4 +137,13 @@ bool daemon_power_state_is_sleeping(DaemonPowerState state) {
 
 bool daemon_power_state_is_sleeping() {
   return daemon_power_state_is_sleeping(daemon_power_state_get());
+}
+
+bool daemon_power_state_in_standby_cycle() {
+  std::lock_guard<std::mutex> lock(g_power_state_mutex);
+  uint64_t raw_pattern = 0;
+  unsigned int code = 0;
+  const DaemonPowerState state = read_state_locked(&raw_pattern, &code);
+  update_standby_cycle_locked(state);
+  return g_in_standby_cycle;
 }

@@ -43,11 +43,20 @@ instance identity, not a boolean flag:
 Cold start and util reinjection therefore cannot ptrace the same ShellUI
 process concurrently.
 
-After Rest Mode, daemon observes the new `NPXS40087` process through SceSysCore
-`NOTE_EXEC`, waits for `libSceNpTrophy.sprx` and `libSceNpTrophy2.sprx`, applies
+After Rest Mode, daemon observes the new `SceShellUI` process through SceSysCore
+`NOTE_EXEC` (strictly matching `process_name == "SceShellUI"` when available so
+child helpers under `NPXS40087` never clobber readiness), waits for
+`libSceNpTrophy.sprx` and `libSceNpTrophy2.sprx`, applies
 `rest_mode.resume_reinject_delay_seconds`, and then runs the same serialized
-injection flow. The extra delay is rest-resume only; cold start and retries
-skip it.
+injection flow. The extra delay and Rest Mode notification apply only when
+`ToolboxResumeTracker` observed an actual standby/resume cycle; awake
+mid-session `SceShellUI` restarts (e.g. watchdog/crash respawn), cold start, and
+retries skip the rest delay.
+
+Inside `SceShellUI`, `shellui.elf` also acquires an `O_CLOEXEC` file lock
+(`/system_tmp/onionhen/shellui_instance.lock`) storing its PID so an accidental
+second ELF mapping into the same live `SceShellUI` process exits before
+installing duplicate detours.
 
 ## Injection invariants
 
@@ -81,8 +90,11 @@ controller input and concurrent mutation:
 - **UI main-thread handoff**: Mono UI initialization (`SetVersionString`,
   `LayerManager.FindContainerSceneByPath`) and all remaining hooks run on the
   PUI UI main thread inside `OnRender_Hook` rather than racing the UI thread
-  from the inject worker. An atomic fallback runs on the worker only if PUI
-  cannot be hooked or does not tick within the handoff window.
+  from the inject worker (using a 12s foreground handoff window, or 2s when a
+  BigApp is active). If the worker fallback runs while PUI is paused, hook
+  detours install atomically while UI scene bindings (`SetVersionString` and
+  `FindContainerSceneByPath("Game")`) stay deferred to the first `OnRender_Hook`
+  frame on the PUI main thread.
 - **Deferred RNPS reload & readiness**: `NPXS40002` (HomeUI) `ReloadApp` runs
   after pre-reload settle frames, waiting for `ioctl_hook`
   (`DECRYPT_RNPS_BUNDLE`) plus settle frames (or a bounded timeout). Input

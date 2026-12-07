@@ -27,6 +27,7 @@
 #include "app_lifecycle_runtime.hpp"
 #include "globalconf.hpp"
 #include "target_patch_runtime.hpp"
+#include "toolbox_injection.hpp"
 
 #include <onion/app_jailbreak_policy.hpp>
 #include <onion/app_lifecycle.hpp>
@@ -137,8 +138,6 @@ constexpr const char *kJailbreakReqNames[] = {
     "etahen_jailbreak",
     "onionhen_jailbreak",
 };
-constexpr const char *kShellUiTitleId = "NPXS40087";
-constexpr const char *kShellUiProcessName = "SceShellUI";
 constexpr uintptr_t kReconcileBurstTimerIdent = 1;
 constexpr uintptr_t kReconcileFallbackTimerIdent = 2;
 
@@ -162,12 +161,17 @@ ExecIdentity read_exec_identity(pid_t pid) {
   return id;
 }
 
-bool identity_is_shellui(const ExecIdentity &id) {
-  if (id.name_rc == 0 &&
-      std::strcmp(id.process_name, kShellUiProcessName) == 0) {
-    return true;
+bool identity_is_shellui(pid_t pid, const ExecIdentity &id) {
+  if (!onion::is_shellui_exec_identity(id.name_rc, id.process_name,
+                                       id.app_info_rc, id.tid)) {
+    return false;
   }
-  return id.app_info_rc == 0 && id.tid == kShellUiTitleId;
+  /* When sceKernelGetProcessName failed transiently, confirm via sysctl that
+   * this PID is actually SceShellUI and not an exiting NPXS40087 helper. */
+  if (id.name_rc != 0) {
+    return pid > 1 && get_shellui_pid() == static_cast<int>(pid);
+  }
+  return true;
 }
 
 bool is_whitelisted_app(const std::string &tid,
@@ -569,7 +573,7 @@ private:
     pid_t started_pid = -1;
     if (event.fflags & NOTE_EXEC) {
       const ExecIdentity id = read_exec_identity(pid);
-      if (identity_is_shellui(id)) {
+      if (identity_is_shellui(pid, id)) {
         LOG_DEBUG("[lifecycle] SysCore EXEC SceShellUI pid=%d",
                   static_cast<int>(pid));
         toolbox_on_new_shellui(pid);
@@ -1472,9 +1476,36 @@ bool set_nonblocking_close_on_exec(int fd) {
          fcntl(fd, F_SETFD, descriptor_flags | FD_CLOEXEC) == 0;
 }
 
+std::mutex g_lifecycle_thread_mutex;
+pthread_t g_lifecycle_thread{};
+bool g_lifecycle_thread_started = false;
+
+std::mutex g_jailbreak_thread_mutex;
+pthread_t g_jailbreak_thread{};
+bool g_jailbreak_thread_started = false;
+
+void *app_lifecycle_listener_thread_entry(void *args) noexcept;
+void *app_jailbreak_thread_entry(void *args) noexcept;
+
 } // namespace
 
-void app_lifecycle_listener_stop() {
+bool app_lifecycle_listener_start() noexcept {
+  std::lock_guard<std::mutex> lock(g_lifecycle_thread_mutex);
+  if (g_lifecycle_thread_started)
+    return true;
+  if (pthread_create(&g_lifecycle_thread, nullptr,
+                     app_lifecycle_listener_thread_entry, nullptr) != 0) {
+    LOG_WARN("[lifecycle] SceSysCore listener unavailable: pthread_create failed");
+    return false;
+  }
+  g_lifecycle_thread_started = true;
+  return true;
+}
+
+void app_lifecycle_listener_stop() noexcept {
+  std::lock_guard<std::mutex> lock(g_lifecycle_thread_mutex);
+  if (!g_lifecycle_thread_started)
+    return;
   pthread_mutex_lock(&lifecycle_control_lock);
   if (lifecycle_control_write_fd >= 0) {
     const char wake = static_cast<char>(LifecycleListenerControlMessage::Stop);
@@ -1483,9 +1514,14 @@ void app_lifecycle_listener_stop() {
     (void)ignored;
   }
   pthread_mutex_unlock(&lifecycle_control_lock);
+  if (!pthread_equal(pthread_self(), g_lifecycle_thread)) {
+    (void)pthread_join(g_lifecycle_thread, nullptr);
+  }
+  g_lifecycle_thread_started = false;
 }
 
-void *app_lifecycle_listener_thread(void *args) noexcept {
+namespace {
+void *app_lifecycle_listener_thread_entry(void *args) noexcept {
   (void)args;
   int control_pipe[2] = {-1, -1};
   if (pipe(control_pipe) != 0 ||
@@ -1517,6 +1553,7 @@ void *app_lifecycle_listener_thread(void *args) noexcept {
   LOG_INFO("[lifecycle] SceSysCore listener stopped");
   return nullptr;
 }
+} // namespace
 
 void app_jailbreak_set_enabled(bool enabled) {
   const bool previous =
@@ -1571,7 +1608,8 @@ bool app_jailbreak_on_big_app_exited(pid_t pid, uint32_t app_id,
       AppJailbreakCommandType::BigAppExited, pid, app_id, title_id);
 }
 
-void *fifo_and_dumper_thread(void *args) noexcept {
+namespace {
+void *app_jailbreak_thread_entry(void *args) noexcept {
   (void)args;
   int control_pipe[2] = {-1, -1};
   if (pipe(control_pipe) != 0 ||
@@ -1629,13 +1667,16 @@ void *fifo_and_dumper_thread(void *args) noexcept {
   LOG_INFO("[JB] runtime stopped");
   return nullptr;
 }
+} // namespace
 
-bool app_jailbreak_runtime_start(pthread_t *thread) {
-  if (thread == nullptr)
-    return false;
+bool app_jailbreak_runtime_start() noexcept {
+  std::lock_guard<std::mutex> lock(g_jailbreak_thread_mutex);
+  if (g_jailbreak_thread_started)
+    return true;
   app_jailbreak_start_cancelled.store(false, std::memory_order_release);
   app_jailbreak_startup.reset();
-  if (pthread_create(thread, nullptr, fifo_and_dumper_thread, nullptr) != 0) {
+  if (pthread_create(&g_jailbreak_thread, nullptr, app_jailbreak_thread_entry,
+                     nullptr) != 0) {
     LOG_ERROR("[JB] runtime thread creation failed");
     return false;
   }
@@ -1653,8 +1694,27 @@ bool app_jailbreak_runtime_start(pthread_t *thread) {
       (void)ignored;
     }
     pthread_mutex_unlock(&jb_control_lock);
-    (void)pthread_join(*thread, nullptr);
+    (void)pthread_join(g_jailbreak_thread, nullptr);
     return false;
   }
+  g_jailbreak_thread_started = true;
   return true;
+}
+
+void app_jailbreak_runtime_stop() noexcept {
+  std::lock_guard<std::mutex> lock(g_jailbreak_thread_mutex);
+  if (!g_jailbreak_thread_started)
+    return;
+  app_jailbreak_start_cancelled.store(true, std::memory_order_release);
+  pthread_mutex_lock(&jb_control_lock);
+  if (jb_control_write_fd >= 0) {
+    const char wake = static_cast<char>(ControlMessage::Rebuild);
+    const ssize_t ignored = write(jb_control_write_fd, &wake, sizeof(wake));
+    (void)ignored;
+  }
+  pthread_mutex_unlock(&jb_control_lock);
+  if (!pthread_equal(pthread_self(), g_jailbreak_thread)) {
+    (void)pthread_join(g_jailbreak_thread, nullptr);
+  }
+  g_jailbreak_thread_started = false;
 }

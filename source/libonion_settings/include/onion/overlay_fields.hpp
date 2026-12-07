@@ -284,10 +284,40 @@ inline constexpr uint64_t kFgStatusFieldsMask =
     bit(kFg) | bit(kUps) | bit(kFgTotal) | bit(kFgReal) | bit(kFgGen) |
     bit(kHdr) | bit(kDraws) | bit(kGpuMs) | bit(kPrims);
 
+/**
+ * Fields that exist only for GTA VI today: everything from the FG tool's
+ * status line plus GPU MHz (its sensor line). The FG tool (FSR4 / frame
+ * generation payload) runs only in GTA VI, so in any other title these fields
+ * are hidden even if an old status file is still fresh (owner 12-07: "cái nào
+ * của GTA VI riêng thì ko hiện khi vào game khác").
+ */
+inline constexpr uint64_t kGtaViOnlyFieldsMask =
+    kFgStatusFieldsMask | bit(kGpuMhz);
+
+/** GTA VI title IDs the FG tool supports. Add other regions here. */
+inline constexpr const char *kGtaViTitleIds[] = {"PPSA38500"};
+
+/** True when `tid` (title ID, may be unterminated within 16 bytes) is GTA VI. */
+inline bool title_is_gtavi(const char *tid) {
+  if (!tid || !tid[0])
+    return false;
+  for (const char *g : kGtaViTitleIds) {
+    size_t i = 0;
+    while (g[i] && i < 16 && tid[i] == g[i])
+      ++i;
+    if (!g[i] && (i >= 16 || tid[i] == '\0'))
+      return true;
+  }
+  return false;
+}
+
 /** Fields of the Chỉ FPS layout (fixed). */
 inline constexpr uint64_t kFpsLayoutMask = bit(kFps) | bit(kFt);
 
 inline constexpr bool has(uint64_t mask, Field f) { return (mask & bit(f)) != 0; }
+
+/** True when field `f` is shown only while GTA VI runs. */
+inline constexpr bool gtavi_only(Field f) { return has(kGtaViOnlyFieldsMask, f); }
 
 inline const FieldInfo *field_by_id(std::string_view id) {
   for (const FieldInfo &info : kFields) {

@@ -21,6 +21,7 @@ along with this program; see the file COPYING. If not, see
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -40,9 +41,31 @@ along with this program; see the file COPYING. If not, see
 
 // Logging: the shared LOG_* macros from <onion/log.h>, included above.
 
-// Optional: host may install a notify sink (e.g. shellui bubble). Default: none.
-using OnionIpcNotifyFn = void (*)(const char *text);
-void onion_ipc_set_notify(OnionIpcNotifyFn fn);
+namespace onion {
+
+/** Hard upper bound for any synchronous RPC issued from the ShellUI UI thread. */
+inline constexpr int kUiThreadMaxRpcTimeoutMs = 800;
+
+/**
+ * Thread-local RAII guard clamping synchronous IPC_Client timeouts on UI/render
+ * threads so slow or wedged peers can never trigger SceSysCore watchdog kills.
+ */
+class UiThreadRpcScope final {
+public:
+  explicit UiThreadRpcScope(
+      int max_timeout_ms = kUiThreadMaxRpcTimeoutMs) noexcept;
+  ~UiThreadRpcScope() noexcept;
+
+  UiThreadRpcScope(const UiThreadRpcScope &) = delete;
+  UiThreadRpcScope &operator=(const UiThreadRpcScope &) = delete;
+
+  static int current_max_timeout_ms() noexcept;
+
+private:
+  int previous_max_timeout_ms_ = -1;
+};
+
+} // namespace onion
 
 struct PluginInventoryItem {
   std::string plugin_id;
@@ -91,25 +114,20 @@ public:
 
   // Low-level transport
   int open_connection(const char *path);
-  bool ipc_open_connection();
-  bool ipc_open_if_not_connected();
   int ipc_close_connection();
   // recv_timeout_ms < 0 keeps the connection default. A non-negative value
   // applies only to this exchange.
+  bool ipc_call_raw(DaemonCommands cmd, std::span<const uint8_t> request,
+                    std::vector<uint8_t> &response,
+                    IPC_Ret *status_out = nullptr, int recv_timeout_ms = -1);
   bool ipc_send_command(DaemonCommands cmd, std::string &ipc_msg1,
                         std::string ipc_msg2 = "", int recv_timeout_ms = -1);
 
   // High-level commands
-  int get_daemon_pid();
-  IPC_Ret toggle_setting(DaemonCommands cmd, bool turn_on);
   void kill_daemon();
-  /** Crit Unix IPC: util → restart ShellUI → daemon exit (BREW_SHUTDOWN_STACK). */
-  void shutdown_stack();
   void force_kill_pid(int pid);
   IPC_Ret copy_file(std::string src, std::string dest);
   IPC_Ret launch_payload(std::string payload_path, std::string tid);
-  bool game_ver_from_tid(std::string tid, std::string &out_ver);
-  bool remount(const char *src, const char *dest);
   bool get_game_cheats(const std::string &tid, std::string &out_json,
                        const std::string &mode, int pid = 0, int appid = 0,
                        const std::string &process = {}, uint64_t generation = 0);
@@ -139,7 +157,6 @@ public:
   void reload_daemon_settings();
   bool update_settings(
       const std::vector<std::pair<std::string, std::string>> &changes);
-  bool launch_elfldr();
   bool set_fan_threshold(int temp, bool enabled);
   /** Crit: inject ShellUI toolbox (BREW_ENABLE_TOOLBOX). */
   bool enable_toolbox();
@@ -164,17 +181,22 @@ public:
   const bool util_daemon;
 
 private:
+  static constexpr size_t kMaxIdlePooledSockets = 4;
+
   explicit IPC_Client(bool util_daemon, int recv_timeout_ms);
 
   bool util_daemon_;
   std::string socket_path_override_;
-  int socket_fd_;
   std::atomic<int> recv_timeout_ms_;
   std::atomic<uint32_t> next_request_id_{1};
-  mutable std::mutex mu_;
+  mutable std::mutex pool_mu_;
+  std::vector<int> idle_sockets_;
 
   const char *socket_path() const;
-  bool idle_socket_healthy_unlocked() const;
+  static bool idle_socket_healthy(int socket_fd) noexcept;
+  int checkout_socket(bool &reused_from_pool);
+  void checkin_socket(int socket_fd) noexcept;
+  int resolve_timeout_ms(int requested_timeout_ms) const noexcept;
   bool require_util(const char *what) const;
   bool require_crit(const char *what) const;
   bool plugin_operation(DaemonCommands command,
@@ -184,12 +206,12 @@ private:
                       std::string *error_out = nullptr);
 
   uint32_t next_request_id() noexcept;
-  /** Unlocked: send 24-byte FrameHeader + variable-length JSON request body. */
-  bool send_request_unlocked(DaemonCommands cmd, uint32_t request_id,
-                             std::string_view payload);
-  /** Unlocked: receive variable-length reply matching expected_request_id.
-   *  recv_timeout_ms < 0 uses recv_timeout_ms_. Transport failure or request_id
-   *  mismatch closes the socket so a late frame cannot desynchronize future calls. */
-  int recv_response_unlocked(uint32_t expected_request_id, std::string &ipc_msg,
-                             int recv_timeout_ms = -1);
+  static bool send_request_on_socket(int socket_fd, DaemonCommands cmd,
+                                     uint32_t request_id,
+                                     std::span<const uint8_t> payload,
+                                     int send_timeout_ms);
+  IPC_Ret recv_response_on_socket(int socket_fd, uint32_t expected_request_id,
+                                  std::vector<uint8_t> &payload_out,
+                                  bool *matched_request_out,
+                                  int effective_timeout_ms);
 };

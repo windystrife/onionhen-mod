@@ -35,6 +35,8 @@
   ONION_SYSTEM_TMP_ROOT "/settings_snapshot"
 #define ONION_SYSTEM_TMP_RUNTIME_BIN_MANIFEST                              \
   ONION_SYSTEM_TMP_ROOT "/runtime_bins.manifest"
+#define ONION_SYSTEM_TMP_SHELLUI_INSTANCE_LOCK                             \
+  ONION_SYSTEM_TMP_ROOT "/shellui_instance.lock"
 
 static inline bool onion_system_tmp_pid_path(char *out, size_t out_sz,
                                              const char *key) {

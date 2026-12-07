@@ -18,3 +18,9 @@ bool daemon_power_state_is_sleeping(DaemonPowerState state);
 
 /** True while the console is entering or already in standby suspend. */
 bool daemon_power_state_is_sleeping();
+
+/**
+ * True from standby entry (SuspendOnGoing / MainOnStandby) until the console
+ * completes its return to Working, covering transitional Unknown resume codes.
+ */
+bool daemon_power_state_in_standby_cycle();

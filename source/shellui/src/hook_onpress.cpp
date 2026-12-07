@@ -11,7 +11,8 @@
 namespace {
 
 int call_original(MonoObject *instance, MonoObject *element, MonoObject *event) {
-  return oOnPress ? oOnPress(instance, element, event) : 0;
+  const auto orig = onion::shellui::runtime().hooks.on_press;
+  return orig ? orig(instance, element, event) : 0;
 }
 
 static OnPressResult try_exact(const OnPressExactEntry *table, size_t n,
@@ -106,6 +107,7 @@ OnPressResult dispatch_toolbox_press(toolbox::OnPressDomain domain,
 int OnPress_Hook(MonoObject *Instance, MonoObject *element, MonoObject *e) {
   if (!shellui_hooks_are_ready())
     return call_original(Instance, element, e);
+  const onion::UiThreadRpcScope ui_rpc_scope;
 
   if (!Instance || !element) {
     LOG_DEBUG("[LM HOOK] OnPress_Hook: args are null");

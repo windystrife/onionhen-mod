@@ -42,9 +42,9 @@ along with this program; see the file COPYING. If not, see
 #include <ps5/klog.h>
 
 // Project includes
+#include "daemon_housekeeping.hpp"
 #include "globalconf.hpp"
 #include "force_120hz.hpp"
-#include "launcher.hpp"
 #include "ipc.hpp"
 #include "plugin_ipc_server.hpp"
 #include "plugin_manager_runtime.hpp"
@@ -57,11 +57,6 @@ along with this program; see the file COPYING. If not, see
 #include <onion/fault_policy.h>
 #include <onion/notify.h>
 #include <onion/ready.h>
-
-#define MSG_NOSIGNAL 0x20000 /* do not generate SIGPIPE on EOF. */
-pthread_t cheat_thr = nullptr;
-
-#define PAD_BUTTON_OPTIONS	0x00000008
 
 // Structure definitions
 typedef struct {
@@ -95,71 +90,24 @@ extern "C" {
     int sceKernelSendNotificationRequest(int32_t device,
         OrbisNotificationRequest *req,
         size_t size, int32_t blocking);
-    int sceUserServiceGetUserName(const int userId, char *userName, const size_t size);
-    uint64_t sceKernelGetProcessTime();
-    int sceSystemServiceGetAppId(const char *title_id);
     int sceSystemServiceGetAppIdOfRunningBigApp(void);
-    int scePadSetProcessPrivilege(int priv);
-
-    int sceUserServiceGetForegroundUser(int *userId);
-    int sceLncUtilLaunchApp(const char *tid, const char *argv[], LncAppParam *param);
-    uint32_t _sceApplicationGetAppId(int pid, uint32_t *appId);
-    uint32_t sceLncUtilKillApp(uint32_t appId);
-    int sceSysmoduleLoadModuleInternal(int id);
     int sceNetCtlInit();
     int sceUserServiceInitialize(const int *);
-    int sceKernelDlsym(uint32_t lib, const char *name, void **fun);
-    int scePadClose(int handle);
-    int sceSystemStateMgrEnterStandby(void);
     int sceKernelMprotect(void *addr, size_t len, int prot);
-    ssize_t _read(int, void *, size_t);
     int sceKernelGetProcessName(int pid, char *name);
     int sceKernelGetAppInfo(int pid, app_info_t *info);
-    void free(void *);
-
 
     // PayloadAPI definitions
     #include <ps5/payload.h>
-    
-    int sceNotificationSend(int userId, bool isLogged, const char* payload);
 
+    int sceNotificationSend(int userId, bool isLogged, const char* payload);
 }
 
-// Global variables
-uint64_t p_syscall = 0;
-char _end[1] = {};
-int fd = -1;
 static constexpr auto DEFAULT_PRIORITY = 256;
 
-// Function declarations
-int launch_app(const char *title_id);
-void sig_handler(int signo);
-int elfldr_raise_privileges(pid_t pid);
-extern void makenewapp();
-// fifo_and_dumper_thread / get_ip_address / ipc_loop / is_handler_enabled: daemon_ops.hpp
+static void sig_handler(int signo);
 
 namespace {
-
-using WorkerEntry = void *(*)(void *);
-
-/** Starts an optional worker and reports creation or detach failures.
- * @param name Human-readable worker name included in diagnostics.
- * @param entry Worker routine to start.
- */
-void start_optional_worker(const char *name, WorkerEntry entry) {
-  pthread_t thread{};
-  const int create_error = pthread_create(&thread, nullptr, entry, nullptr);
-  if (create_error != 0) {
-    LOG_WARN("[daemon] %s worker unavailable: pthread_create rc=%d", name,
-             create_error);
-    return;
-  }
-
-  const int detach_error = pthread_detach(thread);
-  if (detach_error != 0)
-    LOG_WARN("[daemon] %s worker pthread_detach failed: rc=%d", name,
-             detach_error);
-}
 
 void install_crash_handlers() {
   struct sigaction action {};
@@ -173,119 +121,70 @@ void install_crash_handlers() {
     sigaction(signals[i], &action, nullptr);
 }
 
-/** Starts daemon workers and requires the IPC worker to be created.
- * @param app_jailbreak_thr Receives the application-jailbreak worker handle.
- * @param msg_thr Receives the required IPC worker handle.
- * @return true when required IPC startup succeeds; false otherwise.
+/**
+ * OnionHEN Mod: the overlay's frame-statistics and system-statistics workers
+ * (daemon_stats.cpp). They run for the life of the daemon process and write
+ * only /system_tmp records, so they are detached rather than joined.
  */
-bool start_worker_threads(pthread_t *app_jailbreak_thr, pthread_t *msg_thr) {
-  if (app_jailbreak_runtime_start(app_jailbreak_thr)) {
-    pthread_t lifecycle_thr = nullptr;
-    const int lifecycle_error = pthread_create(
-        &lifecycle_thr, nullptr, app_lifecycle_listener_thread, nullptr);
-    if (lifecycle_error == 0) {
-      const int detach_error = pthread_detach(lifecycle_thr);
-      if (detach_error != 0)
-        LOG_WARN("[lifecycle] SceSysCore listener detach failed: rc=%d",
-                 detach_error);
-    } else {
-      LOG_WARN("[lifecycle] SceSysCore listener unavailable: "
-               "pthread_create rc=%d",
-               lifecycle_error);
+void start_mod_overlay_workers() {
+  struct Worker {
+    const char *name;
+    void *(*fn)(void *) noexcept;
+  };
+  static constexpr Worker kWorkers[] = {
+      {"overlay frame stats", frame_stats_thread},
+      {"overlay sys stats", sys_stats_thread},
+  };
+  for (const Worker &w : kWorkers) {
+    pthread_t thr{};
+    const int rc = pthread_create(&thr, nullptr, w.fn, nullptr);
+    if (rc != 0) {
+      LOG_WARN("[daemon] %s worker failed to start: rc=%d", w.name, rc);
+      continue;
+    }
+    pthread_detach(thr);
+  }
+}
+
+/**
+ * Starts all managed daemon services with symmetric start()/stop() (join)
+ * lifecycles and zero detached wild threads.
+ */
+bool start_daemon_services() {
+  if (app_jailbreak_runtime_start()) {
+    if (!app_lifecycle_listener_start()) {
       onion::daemon::app_lifecycle::stop();
     }
   } else {
     LOG_WARN("[lifecycle] Big App listener disabled: AppJailbreak runtime is "
-              "not ready");
+             "not ready");
   }
 
-  const int ipc_error = pthread_create(msg_thr, nullptr, ipc_loop, nullptr);
-  if (ipc_error != 0) {
-    LOG_ERROR("[daemon] required IPC worker creation failed: rc=%d", ipc_error);
+  if (!start_crit_ipc_server()) {
+    LOG_ERROR("[daemon] required crit IPC server startup failed");
+    app_lifecycle_listener_stop();
+    app_jailbreak_runtime_stop();
     return false;
   }
+
   if (!onion::daemon::plugin_ipc::start())
     LOG_WARN("[daemon] plugin IPC server failed to start");
 
-  start_optional_worker("control TCP", control_tcp_loop);
-  start_optional_worker("runtime supervisor", runtime_supervisor_thread);
-  start_optional_worker("fan maintenance", fan_maintenance_thread);
-  start_optional_worker("FPS sampler", fps_sampler_thread);
-  start_optional_worker("vsync FPS sampler", vsync_fps_sampler_thread);
-  start_optional_worker("overlay frame stats", frame_stats_thread);
-  start_optional_worker("overlay sys stats", sys_stats_thread);
-  start_optional_worker("resume recovery", resume_recovery_thread);
+  if (!onion::daemon::housekeeping::start())
+    LOG_WARN("[daemon] unified housekeeping reactor failed to start");
+
+  if (!fps_sampler_start())
+    LOG_WARN("[daemon] FPS sampler service failed to start");
+
+  /* OnionHEN Mod: overlay frame / system statistics workers. */
+  start_mod_overlay_workers();
+
   return true;
-}
-
-/** Keeps ipc_loop alive by rejoining and restarting it after exit.
- * @param msg_thr Receives the current IPC worker handle.
- */
-[[noreturn]] void ipc_supervisor_loop(pthread_t* msg_thr) {
-  while (true) {
-    const int join_error = pthread_join(*msg_thr, nullptr);
-    if (g_stack_shutting_down.load(std::memory_order_acquire)) {
-      sleep(1);
-      continue;
-    }
-    if (join_error != 0) {
-      LOG_ERROR("[daemon] IPC worker join failed: rc=%d; retrying", join_error);
-      sleep(1);
-      continue;
-    }
-
-    int create_error = 0;
-    do {
-      create_error = pthread_create(msg_thr, nullptr, ipc_loop, nullptr);
-      if (create_error != 0) {
-        LOG_ERROR("[daemon] IPC worker restart failed: rc=%d; retrying",
-                  create_error);
-        sleep(1);
-      }
-    } while (create_error != 0);
-  }
 }
 
 } // namespace
 
-int launch_app(const char *titleId) {
-    int id = 0;
-
-    uint32_t res = sceUserServiceGetForegroundUser(&id);
-    if (res != 0) {
-        LOG_ERROR("sceUserServiceGetForegroundUser failed: 0x%x", res);
-        return res;
-    }
-    LOG_DEBUG("[LA] user id %u", id);
-
-    // the thread will clean this up
-    Flag flag = Flag_None;
-    LncAppParam param{sizeof(LncAppParam), id, 0, 0, flag};
-
-    LOG_DEBUG("calling sceLncUtilLaunchApp");
-    int err = sceLncUtilLaunchApp(titleId, nullptr, &param);
-    LOG_DEBUG("sceLncUtilLaunchApp returned 0x%x", (uint32_t)err);
-    if (err >= 0) {
-        return err;
-    }
-    
-    switch ((uint32_t)err) {
-    case SCE_LNC_UTIL_ERROR_ALREADY_RUNNING:
-        LOG_WARN("app %s is already running", titleId);
-        break;
-    case SCE_LNC_ERROR_APP_NOT_FOUND:
-        LOG_ERROR("app %s not found", titleId);
-        onion_notify(true, "notify.app.not_found", titleId);
-        break;
-    default:
-        LOG_ERROR("[LA] unknown error 0x%x", (uint32_t)err);
-        // onion_notify(true, "unknown error 0x%llx", (uint32_t)err);
-        break;
-    }
-    return err;
-}
-
-void sig_handler(int signo) {
+static void sig_handler(int signo) {
     /* Disarm immediately so disabled or re-entrant faults never return to the
      * faulting instruction (which would spin forever on SIGSEGV/SIGBUS/SIGILL). */
     if (!is_handler_enabled.exchange(false, std::memory_order_acq_rel)) {
@@ -299,12 +198,11 @@ void sig_handler(int signo) {
     _exit(onion_fault_exit_code(signo));
 }
 
-bool is_800 = false;
-
 /** Initializes the daemon, starts its workers, and publishes readiness. */
 int main() {
   /* Raw elfldr uploads default to "payload.elf"; publish our stable name. */
   (void)syscall(SYS_thr_set_name, -1, "onion_daemon.elf");
+  (void)signal(SIGPIPE, SIG_IGN);
 
   onion_log_configure("OnionHEN", "/data/OnionHEN/OnionHEN.log");
   onion_log_configure_crash("/data/OnionHEN/OnionHEN_crash.log");
@@ -315,8 +213,6 @@ int main() {
       sceNotificationSend));
 
   char buz[255];
-  pthread_t app_jailbreak_thr = nullptr;
-  pthread_t msg_thr = nullptr;
 
   sceNetCtlInit();
   sceUserServiceInitialize(&DEFAULT_PRIORITY);
@@ -344,9 +240,8 @@ int main() {
   LOG_INFO("=========== starting OnionHEN (0x%X) ... ===========", fw_ver);
   (void)sceKernelMprotect(&buz[0], 100, 0x7); // probe mprotect / kstuff state
   const bool toolbox_only = (fw_ver >= 0x10000);
-  is_800 = (fw_ver >= 0x800);
   onion::daemon::force_120hz::init(static_cast<uint32_t>(fw_ver),
-                                   g_settings.snapshot().force_120hz);
+                                   g_settings.snapshot().unlock_hfr_vrr);
 
   /* Drop any stale FPS-overlay ready flag from older builds/configs. */
   onion_ready_clear(ONION_FLAG_FPS_OVERLAY);
@@ -368,7 +263,7 @@ int main() {
   // Big App lifecycle events then use reconcile() against this initialized
   // catalog, rather than racing a second initial start().
   onion::daemon::sprx_plugins::start();
-  if (!start_worker_threads(&app_jailbreak_thr, &msg_thr)) {
+  if (!start_daemon_services()) {
     (void)onion_ready_clear(ONION_READY_DAEMON);
     return 1;
   }
@@ -407,7 +302,7 @@ int main() {
 
   onion::daemon::apply_startup_destination(boot_settings);
 
-  ipc_supervisor_loop(&msg_thr);
-  // unreachable
+  daemon_wait_for_stack_shutdown();
+  cmd_shutdown_onion_stack();
   return 0;
 }

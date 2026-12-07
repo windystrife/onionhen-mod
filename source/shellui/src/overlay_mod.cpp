@@ -29,7 +29,7 @@
 #include <string>
 #include <vector>
 
-extern MonoObject *Game;
+#include "shellui_runtime.hpp"
 #include "shellui_state.hpp"
 
 MonoObject *CreateLabel(const char *name, float x, float y, const char *text,
@@ -95,19 +95,24 @@ Plan g_plan;
 
 /* ---- Mono helpers ------------------------------------------------------- */
 
+MonoImage *pui() { return onion::shellui::runtime().mono.pui_img; }
+
 MonoClass *ui2_class(const char *name) {
-  return mono_class_from_name(pui_img, "Sce.PlayStation.PUI.UI2", name);
+  return mono_class_from_name(pui(), "Sce.PlayStation.PUI.UI2", name);
 }
 
 MonoObject *game_root() {
-  return Get_Property<MonoObject *>(pui_img, "Sce.PlayStation.PUI.UI2", "Scene",
-                                    Game, "RootWidget");
+  MonoObject *scene = onion::shellui::runtime().game_scene();
+  if (!pui() || !scene)
+    return nullptr;
+  return Get_Property<MonoObject *>(pui(), "Sce.PlayStation.PUI.UI2", "Scene",
+                                    scene, "RootWidget");
 }
 
 MonoObject *find_widget(MonoObject *root, const char *name) {
   if (!root)
     return nullptr;
-  return Invoke<MonoObject *>(pui_img, ui2_class("Widget"), root,
+  return Invoke<MonoObject *>(pui(), ui2_class("Widget"), root,
                               "FindWidgetByName",
                               mono_string_new(Root_Domain, name));
 }
@@ -115,7 +120,7 @@ MonoObject *find_widget(MonoObject *root, const char *name) {
 void remove_widget(MonoObject *root, const char *name) {
   MonoObject *w = find_widget(root, name);
   if (w)
-    Invoke<void>(pui_img, ui2_class("Widget"), w, "RemoveFromParent");
+    Invoke<void>(pui(), ui2_class("Widget"), w, "RemoveFromParent");
 }
 
 std::string slot_name(int i) { return "id_om_" + std::to_string(i); }
@@ -1151,6 +1156,14 @@ void render(const ShellMetrics &metrics) {
       of::mask_needs_sensors(g_plan.mask))
     src.sys_ok = onion_sys_stats_read(&src.sys) == 0;
 
+  /* GTA VI-only fields (the FG tool's numbers) stay hidden in other titles. */
+  const char *tid = nullptr;
+  if (src.sys_ok && src.sys.title_id[0])
+    tid = src.sys.title_id;
+  else if (src.fps_ok && src.fps.title_id[0])
+    tid = src.fps.title_id;
+  const bool gtavi = of::title_is_gtavi(tid);
+
   std::vector<Item> items;
   items.reserve(of::kFieldCount);
   char buf[96];
@@ -1158,6 +1171,8 @@ void render(const ShellMetrics &metrics) {
   for (const of::Field f : of::kDisplayOrder.f) {
     const of::FieldInfo &info = of::kFields[f];
     if (!of::has(g_plan.mask, info.field))
+      continue;
+    if (!gtavi && of::gtavi_only(info.field))
       continue;
     if (field_text(info.field, src, buf, sizeof(buf), &value_rgb[info.field]))
       items.push_back({info.field, buf});

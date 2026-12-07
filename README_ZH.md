@@ -197,7 +197,8 @@ OnionHEN 插件属于独立类别，应放在 `/data/OnionHEN/plugins/`。
 | [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) | Prospero 编译器、目标头文件、运行库和 CMake 封装 |
 | CMake 3.20+ 与 Ninja | 配置并构建整套 payload |
 | Clang / LLVM | 编译 `x86_64-sie-ps5` 目标 |
-| `lzma` 或 `xz` | 压缩 bootstrapper |
+| Python 3 | 生成 i18n 目录并对 bootstrapper 做 LZMA 打包 |
+| `rsvg-convert` 或 ImageMagick | 光栅化 SVG 菜单图标 |
 | Git | 检出源码 |
 
 ### 完整构建
@@ -252,7 +253,7 @@ make -C source/util/tests clean
 make -C source/util/tests test -j8
 ```
 
-链接主机侧测试时需要能通过 `KEYSTONE_PREFIX` 找到 Keystone，默认是 `/opt/homebrew`。
+链接主机侧测试时需要能找到 Keystone（默认通过 `pkg-config` 或 `/opt/homebrew`、`/usr/local`、`/usr` 自动探测，也可手动传入 `KEYSTONE_PREFIX=...`）。Linux 上先跑 `scripts/install-libkqueue.sh`。发行版自带的 `libkqueue` 能编过，但监视目录时不会把新建文件报出来，目录监视测试会失败。
 
 <br>
 
@@ -318,7 +319,6 @@ OnionHEN 在下面两处读写同一份配置：
 | --- | --- |
 | [`scripts/daemon_log.py`](scripts/daemon_log.py) | 从主机拉取守护进程日志 |
 | [`scripts/shutdown_onion.py`](scripts/shutdown_onion.py) | 关闭 OnionHEN 用户态进程，但不结束 `kstuff` |
-| [`scripts/ps5_cmake.sh`](scripts/ps5_cmake.sh) | 通过 PS5 Payload SDK 运行 CMake |
 | [`scripts/sync_dependencies.sh`](scripts/sync_dependencies.sh) | 获取或构建外部 payload 输入 |
 
 <br>

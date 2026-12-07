@@ -10,24 +10,32 @@
 #include "remote_play.hpp"
 #include "toolbox_i18n.hpp"
 
+#include <onion/base64.h>
 #include <onion/notify.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <pthread.h>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 
 namespace {
 
 constexpr int kRemotePlayEnableRegistry = 0x41810000;
-constexpr char kBase64Table[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+constexpr useconds_t kConfirmPollIntervalUs = 100 * 1000;
+constexpr size_t kMaxConfirmWorkers = 4;
 
 std::atomic<remote_play::PairingState> g_pairing_state{
     remote_play::PairingState::Idle};
-bool g_confirm_thread_created = false;
-pthread_t g_confirm_thread{};
+std::atomic<uint64_t> g_pairing_generation{0};
+std::mutex g_confirm_worker_mu;
+std::condition_variable g_confirm_worker_cv;
+size_t g_active_confirm_workers = 0;
 MonoObject *g_remote_play_page = nullptr;
 uint32_t g_remote_play_page_handle = 0;
 
@@ -53,39 +61,42 @@ void invalidate_pin_registration(const char *reason) {
   }
 }
 
-void base64_encode(uint64_t input, char *output, size_t output_size) {
-  if (!output || output_size < 13)
-    return;
+struct ConfirmWorkerArgs {
+  uint64_t generation = 0;
+};
 
-  unsigned char bytes[8]{};
-  for (int i = 0; i < 8; ++i)
-    bytes[i] = static_cast<unsigned char>((input >> (i * 8)) & 0xff);
-
-  int out = 0;
-  for (int i = 0; i < 8;) {
-    const uint32_t a = bytes[i++];
-    const uint32_t b = i < 8 ? bytes[i++] : 0;
-    const uint32_t c = i < 8 ? bytes[i++] : 0;
-    const uint32_t triple = (a << 16) | (b << 8) | c;
-    output[out++] = kBase64Table[(triple >> 18) & 0x3f];
-    output[out++] = kBase64Table[(triple >> 12) & 0x3f];
-    output[out++] = kBase64Table[(triple >> 6) & 0x3f];
-    output[out++] = kBase64Table[triple & 0x3f];
-  }
-  output[11] = '=';
-  output[12] = '\0';
+bool pairing_session_active(uint64_t generation) noexcept {
+  return g_pairing_generation.load(std::memory_order_acquire) == generation &&
+         g_pairing_state.load(std::memory_order_acquire) ==
+             remote_play::PairingState::Waiting;
 }
 
-void *confirm_registration_loop(void *) {
+void *confirm_registration_loop(void *raw) {
+  struct ActiveConfirmGuard {
+    ~ActiveConfirmGuard() {
+      std::lock_guard<std::mutex> lock(g_confirm_worker_mu);
+      if (g_active_confirm_workers > 0) {
+        --g_active_confirm_workers;
+      }
+      g_confirm_worker_cv.notify_all();
+    }
+  } active_guard;
+
+  std::unique_ptr<ConfirmWorkerArgs> args(
+      static_cast<ConfirmWorkerArgs *>(raw));
+  if (!args)
+    return nullptr;
+  const uint64_t generation = args->generation;
+
   int pair_status = -1;
   int pair_error = -1;
   int last_status = -1;
   int last_pair_error = -1;
 
-  while (g_pairing_state.load(std::memory_order_acquire) ==
-         remote_play::PairingState::Waiting) {
+  while (pairing_session_active(generation)) {
     if (!sceRemoteplayConfirmDeviceRegist) {
-      if (remote_play::try_finish_pairing(
+      if (g_pairing_generation.load(std::memory_order_acquire) == generation &&
+          remote_play::try_finish_pairing(
               g_pairing_state, remote_play::PairingState::Failed)) {
         onion_notify_debug(/*show_watermark=*/0, "notify.remote_play.unavailable");
         invalidate_pin_registration("service_unavailable");
@@ -94,6 +105,9 @@ void *confirm_registration_loop(void *) {
     }
 
     const int error = sceRemoteplayConfirmDeviceRegist(&pair_status, &pair_error);
+    if (!pairing_session_active(generation)) {
+      break;
+    }
     if (pair_status != last_status || pair_error != last_pair_error) {
       LOG_DEBUG("Remote Play confirmation: error=0x%X status=%d pair_error=0x%X",
                 error, pair_status, pair_error);
@@ -101,7 +115,8 @@ void *confirm_registration_loop(void *) {
       last_pair_error = pair_error;
     }
     if (error) {
-      if (remote_play::try_finish_pairing(
+      if (g_pairing_generation.load(std::memory_order_acquire) == generation &&
+          remote_play::try_finish_pairing(
               g_pairing_state, remote_play::PairingState::Failed)) {
         onion_notify_debug(/*show_watermark=*/0, "notify.remote_play.pairing_failed_fmt", error);
         invalidate_pin_registration("confirmation_failed");
@@ -109,49 +124,90 @@ void *confirm_registration_loop(void *) {
       break;
     }
     if (pair_status == 2) {
-      if (remote_play::try_finish_pairing(
+      if (g_pairing_generation.load(std::memory_order_acquire) == generation &&
+          remote_play::try_finish_pairing(
               g_pairing_state, remote_play::PairingState::Paired)) {
         onion_notify_debug(/*show_watermark=*/0, "notify.remote_play.paired");
         invalidate_pin_registration("pairing_succeeded");
       }
       break;
     }
+    usleep(kConfirmPollIntervalUs);
   }
 
   return nullptr;
 }
 
-void join_confirm_registration_thread() {
-  if (g_confirm_thread_created) {
-    pthread_join(g_confirm_thread, nullptr);
-    g_confirm_thread_created = false;
-  }
+void wait_confirm_workers_on_teardown() {
+  std::unique_lock<std::mutex> lock(g_confirm_worker_mu);
+  (void)g_confirm_worker_cv.wait_for(
+      lock, std::chrono::seconds(3),
+      [] { return g_active_confirm_workers == 0; });
 }
 
 uint32_t generate_pin_code() {
   if (!sceRemoteplayNotifyPinCodeError || !sceRemoteplayGeneratePinCode)
     return 0;
 
+  /* Invalidate any prior pairing worker without blocking the UI thread. */
+  const uint64_t next_gen =
+      g_pairing_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
   (void)remote_play::try_finish_pairing(
       g_pairing_state, remote_play::PairingState::Cancelled);
   invalidate_pin_registration("new_pairing");
-  join_confirm_registration_thread();
 
   uint32_t pin = 0;
   if (sceRemoteplayGeneratePinCode(&pin) != 0)
     return 0;
 
+  {
+    std::lock_guard<std::mutex> lock(g_confirm_worker_mu);
+    if (g_active_confirm_workers >= kMaxConfirmWorkers) {
+      LOG_WARN("remote_play: %zu confirm workers still draining; aborting start",
+               g_active_confirm_workers);
+      g_pairing_state.store(remote_play::PairingState::Failed,
+                            std::memory_order_release);
+      onion_notify_debug(/*show_watermark=*/0,
+                         "notify.remote_play.pairing_start_failed");
+      invalidate_pin_registration("worker_busy");
+      return 0;
+    }
+    ++g_active_confirm_workers;
+  }
+
   g_pairing_state.store(remote_play::PairingState::Waiting,
                         std::memory_order_release);
-  if (pthread_create(&g_confirm_thread, nullptr, confirm_registration_loop,
-                     nullptr) != 0) {
+  auto *args = new ConfirmWorkerArgs{next_gen};
+  pthread_attr_t attr;
+  const bool has_attr = (pthread_attr_init(&attr) == 0);
+  if (has_attr) {
+    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  }
+
+  pthread_t confirm_tid{};
+  const int rc = pthread_create(&confirm_tid, has_attr ? &attr : nullptr,
+                                confirm_registration_loop, args);
+  if (has_attr) {
+    (void)pthread_attr_destroy(&attr);
+  }
+  if (rc == 0 && !has_attr) {
+    (void)pthread_detach(confirm_tid);
+  }
+  if (rc != 0) {
+    {
+      std::lock_guard<std::mutex> lock(g_confirm_worker_mu);
+      if (g_active_confirm_workers > 0) {
+        --g_active_confirm_workers;
+      }
+      g_confirm_worker_cv.notify_all();
+    }
+    delete args;
     g_pairing_state.store(remote_play::PairingState::Failed,
                           std::memory_order_release);
     onion_notify_debug(/*show_watermark=*/0, "notify.remote_play.pairing_start_failed");
     invalidate_pin_registration("thread_create_failed");
     return 0;
   }
-  g_confirm_thread_created = true;
   onion_notify_debug(/*show_watermark=*/0, "notify.remote_play.waiting");
   return pin;
 }
@@ -204,14 +260,26 @@ bool remote_play_handle_popping(MonoObject *outgoing) {
     return false;
 
   release_remote_play_page();
+  g_pairing_generation.fetch_add(1, std::memory_order_acq_rel);
   const bool cancelled = remote_play::try_finish_pairing(
       g_pairing_state, remote_play::PairingState::Cancelled);
   if (cancelled) {
     onion_notify_debug(/*show_watermark=*/0, "notify.remote_play.pairing_cancelled");
     invalidate_pin_registration("page_popped");
   }
-  join_confirm_registration_thread();
   return true;
+}
+
+void remote_play_teardown(void) {
+  release_remote_play_page();
+  g_pairing_generation.fetch_add(1, std::memory_order_acq_rel);
+  if (remote_play::try_finish_pairing(g_pairing_state,
+                                      remote_play::PairingState::Cancelled)) {
+    invalidate_pin_registration("teardown");
+  }
+  wait_confirm_workers_on_teardown();
+  g_remote_play_info.clear();
+  g_remote_play_info.shrink_to_fit();
 }
 
 void generate_remote_play_xml(std::string &xml_buffer) {
@@ -238,8 +306,12 @@ void generate_remote_play_xml(std::string &xml_buffer) {
     initialized = true;
   }
 
-  base64_encode(activator.currentUser.accountID, account_id,
-                sizeof(account_id));
+  uint8_t account_bytes[8]{};
+  for (int i = 0; i < 8; ++i)
+    account_bytes[i] =
+        static_cast<uint8_t>((activator.currentUser.accountID >> (i * 8)) & 0xff);
+  (void)onion_base64_encode(account_bytes, sizeof(account_bytes), account_id,
+                            sizeof(account_id));
   decoded_account_id = activator.currentUser.accountID;
   const uint32_t pin = generate_pin_code();
 

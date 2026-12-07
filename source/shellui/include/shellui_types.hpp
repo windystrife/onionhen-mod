@@ -11,31 +11,47 @@
 #include <onion/settings.hpp>
 #include <onion/payload_config.h>
 
-#define MAX_LINE 256
-#define MAX_PAIRS 100
-
-#define SCE_LNC_UTIL_ERROR_ALREADY_RUNNING 0x8094000c
-#define SCE_LNC_UTIL_ERROR_ALREADY_RUNNING_KILL_NEEDED 0x80940010
-#define SCE_LNC_UTIL_ERROR_ALREADY_RUNNING_SUSPEND_NEEDED 0x80940011
-
 #define SCE_REGMGR_ENT_KEY_DEVENV_TOOL_SHELLUI_disp_titleid 2013448470
 #define SCE_REGMGR_INT_SIZE 4
 #define SCE_REGMGR_ERROR_PRM_REGID 0x800D0203
 
-typedef struct {
-    char key[MAX_LINE];
-    char value[MAX_LINE];
-} KeyValue;
+enum GamePadButtons {
+  None = 0,
+  Left = 1U,
+  Up = 2U,
+  Right = 4U,
+  Down = 8U,
+  Square = 16U,
+  Triangle = 32U,
+  Circle = 64U,
+  Cross = 128U,
+  Start = 256U,
+  Select = 512U,
+  Option = 256U,
+  L1 = 1024U,
+  R1 = 2048U,
+  L2 = 4096U,
+  R2 = 8192U,
+  L3 = 16384U,
+  R3 = 32768U,
+  Enter = 65536U,
+  Back = 131072U,
+  TouchPad = 262144U,
+  Move = 524288U,
+  Intercepted = 2147483648U
+};
 
-static const std::string base64_chars =
-"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-"abcdefghijklmnopqrstuvwxyz"
-"0123456789+/";
-
-typedef struct IniParser_t {
-    KeyValue pairs[MAX_PAIRS];
-    int count = 0;
-} IniParser;
+struct GamePadData {
+  bool Skip = false;
+  GamePadButtons Buttons = GamePadButtons(0);
+  GamePadButtons ButtonsPrev = GamePadButtons(0);
+  GamePadButtons ButtonsDown = GamePadButtons(0);
+  GamePadButtons ButtonsUp = GamePadButtons(0);
+  float AnalogLeftX = 0.0f;
+  float AnalogLeftY = 0.0f;
+  float AnalogRightX = 0.0f;
+  float AnalogRightY = 0.0f;
+};
 
 enum RemoveWidget {
     REMOVE_GPU_OVERLAY,
@@ -47,16 +63,6 @@ enum RemoveWidget {
     REMOVE_ALL_OVERLAYS,
 };
 
-enum CreateWidget {
-    CREATE_GPU_OVERLAY,
-    CREATE_CPU_OVERLAY,
-    CREATE_RAM_OVERLAY,
-    CREATE_IP_OVERLAY,
-    CREATE_FAN_OVERLAY,
-    CREATE_FPS_OVERLAY,
-    CREATE_ALL_OVERLAYS,
-};
-
 struct WidgetConfig {
     const char* id;
     float x, y;
@@ -66,7 +72,6 @@ struct WidgetConfig {
 };
 
 void RemoveGameWidget(RemoveWidget widget);
-bool CreateGameWidget(CreateWidget widget);
 
 struct LaunchAppParam
 {
