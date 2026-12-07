@@ -159,4 +159,43 @@ inline uint32_t median3(const uint32_t *s, int n) {
   return std::max(std::min(a, b), std::min(std::max(a, b), c));
 }
 
+/**
+ * Cheap test for "this sample is a PM4 command stream", used to pick the few
+ * blocks worth a full read: reading all of a title's memory through DMAP runs
+ * at ~45 MiB/s on the console (first run 12-07: 0.6 of 9.9 GiB in two
+ * minutes), so the daemon reads a small sample of each 64 KiB block first.
+ *
+ * From some start in the first 16 dwords, at least kPm4MinPackets type-3
+ * packets must follow back to back: header bits 7:2 clear, opcode not 0x00 or
+ * 0xFF, body at most 256 dwords (type-2 fillers allowed between them). Random
+ * data, textures and vertices almost never do that.
+ */
+inline constexpr int kPm4MinPackets = 6;
+
+inline bool looks_pm4(const uint32_t *w, size_t n) {
+  for (size_t start = 0; start < 16 && start < n; ++start) {
+    size_t i = start;
+    int packets = 0;
+    while (i < n && packets < kPm4MinPackets) {
+      const uint32_t h = w[i];
+      const uint32_t type = h >> 30;
+      if (type == 2u) {
+        ++i;
+        continue;
+      }
+      if (type != 3u || (h & 0xFCu) != 0u)
+        break;
+      const uint32_t op = (h >> 8) & 0xFFu;
+      const uint32_t body = ((h >> 16) & 0x3FFFu) + 1u;
+      if (op == 0x00u || op == 0xFFu || body > 256u)
+        break;
+      ++packets;
+      i += 1u + body;
+    }
+    if (packets >= kPm4MinPackets)
+      return true;
+  }
+  return false;
+}
+
 } // namespace onion::draw_scan

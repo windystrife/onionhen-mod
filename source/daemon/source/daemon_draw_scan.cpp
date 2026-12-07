@@ -16,7 +16,11 @@
  *   Enum     one walk of its page tables: phys-contiguous runs of mapped
  *            pages, skipping uncached pages (PCD) and anything above
  *            kPhysTop so no device memory is ever read.
- *   Scan     those runs, 1 MiB at a time, ~90 ms a tick, for CHAIN links.
+ *   Sample   512 bytes at the start of every 64 KiB block of those runs:
+ *            does it parse as PM4 (onion/draw_scan.hpp looks_pm4)? DMAP reads
+ *            run at ~45 MiB/s on the console (first run 12-07: 0.6 of
+ *            9.9 GiB in two minutes), so reading everything is out.
+ *   Scan     the PM4 blocks and their two neighbours, for CHAIN links.
  *   Analyze  heads = links no other link leads into; walk them (~40 ms a
  *            tick), keep the ones with the most draws.
  *   Track    every tick: re-walk those heads and look for new kicks in the
@@ -57,10 +61,10 @@ constexpr uint64_t kNsPerSec = 1000000000ull;
 constexpr uint64_t kNsPerMs = 1000000ull;
 
 constexpr uint64_t kStartDelayNs = 30ull * kNsPerSec;
-constexpr uint64_t kScanBudgetNs = 90ull * kNsPerMs;
+constexpr uint64_t kScanBudgetNs = 150ull * kNsPerMs;
 constexpr uint64_t kWalkBudgetNs = 40ull * kNsPerMs;
 constexpr uint64_t kRescanQuietNs = 10ull * kNsPerSec;
-constexpr uint64_t kRescanMinGapNs = 120ull * kNsPerSec;
+constexpr uint64_t kRescanMinGapNs = 60ull * kNsPerSec;
 constexpr uint64_t kEnumRetryNs = 60ull * kNsPerSec;
 constexpr uint64_t kSampleFreshNs = 5ull * kNsPerSec;
 constexpr uint64_t kProgressGapNs = 15ull * kNsPerSec;
@@ -71,6 +75,9 @@ constexpr size_t kChunkBytes = 1u << 20;
 constexpr size_t kMaxRuns = 1u << 18;
 constexpr uint64_t kMaxRunBytes = 4ull << 20;
 constexpr size_t kMaxLinks = 1u << 16;
+constexpr uint64_t kBlockBytes = 64ull << 10;
+constexpr size_t kSampleDwords = 128; /* 512 bytes per block */
+constexpr size_t kMaxBlocks = 1u << 16;
 constexpr size_t kMaxHeadWalks = 2048;
 constexpr size_t kWatchMax = 8;
 constexpr size_t kWindowMax = 4;
@@ -89,7 +96,7 @@ constexpr uint64_t kAddrMask = 0x000FFFFFFFFFF000ull;
 constexpr uint64_t kPhysTop = 0x500000000ull;
 constexpr uint64_t kPage = 4096u;
 
-enum class Phase : uint8_t { Wait, Enum, Scan, Analyze, Track };
+enum class Phase : uint8_t { Wait, Enum, Sample, Scan, Analyze, Track };
 
 struct Run {
   uint64_t va;
@@ -117,6 +124,9 @@ struct State {
   uint64_t run_off = 0;
   uint64_t mapped = 0, skip_pcd = 0, skip_phys = 0, skip_ro = 0, read_fail = 0;
   uint64_t scanned = 0, scan_total = 0;
+  std::vector<Run> blocks;
+  bool blocks_overflow = false, push_next = false;
+  uint64_t sampled = 0, flagged = 0, sample_work_ns = 0;
   uint64_t scan_start_ns = 0, scan_work_ns = 0, next_progress_ns = 0;
   int scans = 0;
 
@@ -164,6 +174,7 @@ template <class T> void release(std::vector<T> &v) { std::vector<T>().swap(v); }
 
 void reset_state() {
   release(g.runs);
+  release(g.blocks);
   release(g.links);
   release(g.heads);
   release(g.top);
@@ -390,6 +401,9 @@ void start_scan(uint64_t now) {
   g.mapped = g.skip_pcd = g.skip_phys = g.skip_ro = g.read_fail = 0;
   g.scanned = g.scan_total = 0;
   g.scan_work_ns = 0;
+  release(g.blocks);
+  g.blocks_overflow = g.push_next = false;
+  g.sampled = g.flagged = g.sample_work_ns = 0;
   g.last_scan_ns = now;
   ++g.scans;
   g.phase = Phase::Enum;
@@ -420,9 +434,92 @@ void tick_enum(uint64_t now) {
     g.phase = Phase::Wait;
     return;
   }
-  g.links.reserve(4096);
   g.scan_start_ns = now;
   g.next_progress_ns = now + kProgressGapNs;
+  g.phase = Phase::Sample;
+}
+
+void push_block(uint64_t va, uint64_t pa, uint64_t len) {
+  if (!g.blocks.empty()) {
+    Run &b = g.blocks.back();
+    if (va < b.va + b.len)
+      return; /* already queued */
+    if (b.va + b.len == va && b.pa + b.len == pa &&
+        b.len + len <= kMaxRunBytes) {
+      b.len += len;
+      return;
+    }
+  }
+  if (g.blocks.size() >= kMaxBlocks) {
+    g.blocks_overflow = true;
+    return;
+  }
+  g.blocks.push_back({va, pa, len});
+}
+
+void tick_sample(uint64_t now) {
+  const uint64_t t0 = now_ns();
+  uint32_t buf[kSampleDwords];
+  while (g.run_i < g.runs.size() && now_ns() - t0 < kScanBudgetNs) {
+    const Run &r = g.runs[g.run_i];
+    const uint64_t off = g.run_off;
+    const uint64_t len = std::min<uint64_t>(kBlockBytes, r.len - off);
+    const size_t n = static_cast<size_t>(std::min<uint64_t>(sizeof(buf), len));
+    bool hit = false;
+    if (onion_proc_copyout_phys(&g.ctx, r.pa + off, buf, n) == 0)
+      hit = ds::looks_pm4(buf, n / 4u);
+    else
+      g.read_fail += n;
+    ++g.sampled;
+    if (hit) {
+      ++g.flagged;
+      if (off >= kBlockBytes)
+        push_block(r.va + off - kBlockBytes, r.pa + off - kBlockBytes,
+                   kBlockBytes);
+      push_block(r.va + off, r.pa + off, len);
+      g.push_next = true;
+    } else if (g.push_next) {
+      push_block(r.va + off, r.pa + off, len);
+      g.push_next = false;
+    }
+    g.run_off += len;
+    if (g.run_off >= r.len) {
+      ++g.run_i;
+      g.run_off = 0;
+      g.push_next = false;
+    }
+  }
+  g.sample_work_ns += now_ns() - t0;
+  if (g.run_i < g.runs.size()) {
+    if (now >= g.next_progress_ns) {
+      g.next_progress_ns = now + kProgressGapNs;
+      LOG_INFO("draw-scan: sampling run %zu / %zu, %llu blocks, %llu look like "
+               "PM4", g.run_i, g.runs.size(),
+               static_cast<unsigned long long>(g.sampled),
+               static_cast<unsigned long long>(g.flagged));
+    }
+    return;
+  }
+  uint64_t total = 0;
+  for (const Run &b : g.blocks)
+    total += b.len;
+  LOG_INFO("draw-scan: sampled %llu blocks in %.1f s of work (%llu us each) "
+           "over %llu s: %llu look like PM4 -> %.1f MiB to read in %zu pieces%s",
+           static_cast<unsigned long long>(g.sampled),
+           static_cast<double>(g.sample_work_ns) / 1e9,
+           static_cast<unsigned long long>(
+               g.sampled ? g.sample_work_ns / g.sampled / 1000u : 0u),
+           static_cast<unsigned long long>((now - g.scan_start_ns) / kNsPerSec),
+           static_cast<unsigned long long>(g.flagged), mib(total),
+           g.blocks.size(), g.blocks_overflow ? " (list FULL)" : "");
+  g.runs.swap(g.blocks);
+  release(g.blocks);
+  g.run_i = 0;
+  g.run_off = 0;
+  g.scanned = 0;
+  g.scan_total = total;
+  g.scan_work_ns = 0;
+  g.links.reserve(4096);
   g.phase = Phase::Scan;
 }
 
@@ -655,6 +752,9 @@ bool probe(pid_t pid, uint32_t fg_draws, OnionSysStats *rec) {
     break;
   case Phase::Enum:
     tick_enum(now);
+    break;
+  case Phase::Sample:
+    tick_sample(now);
     break;
   case Phase::Scan:
     tick_scan(now);

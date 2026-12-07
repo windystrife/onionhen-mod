@@ -17,8 +17,9 @@ namespace onion::daemon::draw_scan {
  * the DRAWS field is on and a title runs.
  *
  * The first calls of a title find the frame chains: after 30 s it maps the
- * title's page tables and reads its memory in ~90 ms slices, a few hundred MiB
- * a second, looking for INDIRECT_BUFFER CHAIN links (onion/draw_scan.hpp).
+ * title's page tables, reads 512 bytes of every 64 KiB block to find the
+ * ones holding PM4, then reads those in full (~150 ms slices) for
+ * INDIRECT_BUFFER CHAIN links (onion/draw_scan.hpp).
  * After that each call re-walks the few chain heads that carried the most
  * draws, plus the 64 KiB blocks around them for kicks written since, and
  * publishes the median of the last three per-second maxima.

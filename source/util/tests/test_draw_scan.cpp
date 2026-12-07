@@ -212,6 +212,37 @@ int test_frame_heads_and_walk() {
   return 0;
 }
 
+int test_looks_pm4() {
+  /* A command stream: SET_SH_REG x4, a draw, a release. */
+  std::vector<uint32_t> s;
+  for (int i = 0; i < 4; ++i)
+    emit(s, 0x76, 3);
+  emit(s, 0x2D, 2);
+  emit(s, 0x49, 6);
+  TEST_ASSERT_TRUE(ds::looks_pm4(s.data(), s.size()));
+  /* Sampled from inside a packet body: a later start still parses. */
+  std::vector<uint32_t> mid(s.begin() + 2, s.end());
+  for (int i = 0; i < 4; ++i)
+    emit(mid, 0x76, 3);
+  TEST_ASSERT_TRUE(ds::looks_pm4(mid.data(), mid.size()));
+  /* Too few packets. */
+  std::vector<uint32_t> few;
+  emit(few, 0x76, 3);
+  emit(few, 0x2D, 2);
+  TEST_ASSERT_TRUE(!ds::looks_pm4(few.data(), few.size()));
+  /* Zeros, all-ones, floats, a counter: never. */
+  std::vector<uint32_t> z(128, 0u), ff(128, 0xFFFFFFFFu), fl(128), ctr(128);
+  for (size_t i = 0; i < 128; ++i) {
+    fl[i] = 0x3F800000u + static_cast<uint32_t>(i) * 0x1000u; /* 1.0f.. */
+    ctr[i] = 0xC0000000u + static_cast<uint32_t>(i);
+  }
+  TEST_ASSERT_TRUE(!ds::looks_pm4(z.data(), z.size()));
+  TEST_ASSERT_TRUE(!ds::looks_pm4(ff.data(), ff.size()));
+  TEST_ASSERT_TRUE(!ds::looks_pm4(fl.data(), fl.size()));
+  TEST_ASSERT_TRUE(!ds::looks_pm4(ctr.data(), ctr.size()));
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_draw_scan_suite(void) {
@@ -220,6 +251,7 @@ extern "C" int test_draw_scan_suite(void) {
   failures += onion_test_run("draw_scan.find_links_edges", test_find_links_edges);
   failures += onion_test_run("draw_scan.target_index", test_target_index);
   failures += onion_test_run("draw_scan.median3", test_median3);
+  failures += onion_test_run("draw_scan.looks_pm4", test_looks_pm4);
   failures += onion_test_run("draw_scan.frame_heads_and_walk",
                              test_frame_heads_and_walk);
   return failures;

@@ -112,8 +112,10 @@ DRAWS is counted by OnionHEN itself, in every title, without the FG payload.
 The daemon reads the title's command stream from outside the title, read-only:
 
 1. About 30 s after a title starts, it walks the title's page tables.
-2. It reads the title's writable memory in ~90 ms slices and collects every
-   `INDIRECT_BUFFER` packet that has the CHAIN bit.
+2. It reads 512 bytes of every 64 KiB block of the title's writable memory to
+   find the blocks that hold GPU commands (PM4). It reads only those in full
+   and collects every `INDIRECT_BUFFER` packet that has the CHAIN bit.
+   Reading all of the title's memory would take ~40 minutes (~45 MiB/s).
 3. A frame is a short kick that chains through segment after segment. The
    heads of those chains are the links that no other chain leads into.
 4. Every second it walks the best heads again and counts draw packets. The
@@ -135,6 +137,7 @@ to it.
 
 | Date | Change |
 |---|---|
+| 2026-12-07 | DRAWS shows after about a minute instead of never: OnionHEN reads 512 bytes of each 64 KiB block first and reads in full only the blocks that hold GPU commands (reading all of a title's memory took ~40 minutes). |
 | 2026-12-07 | DRAWS counted by OnionHEN itself from the title's command stream (any title, no FG payload). DRAWS is no longer GTA VI only. |
 | 2026-12-07 | Rebased onto upstream v1.0.0-beta3 (`446944d`): runtime singleton, kqueue housekeeping, event-driven FPS sampler, LLVM 18 / Python packer build. GTA VI-only fields are hidden in other titles and marked in the field menu. |
 | 2026-12-07 | Hang fix: the stats thread no longer looks up `sceKernelGetSocClock`. Toolbox opens again with the overlay on. |
