@@ -374,6 +374,7 @@ void OnRender_Hook(MonoObject *instance) {
     }
   } else {
     g_overlay.cpu_sampler.reset();
+    om::export_panel_off();
   }
 
   if (rt.hooks.on_render)

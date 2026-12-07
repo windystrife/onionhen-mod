@@ -45,7 +45,13 @@ bool rebuild();
 /** Remove every Mod widget. */
 void remove_all();
 
-/** Refresh texts and positions; call every couple of UI frames. */
+/** Refresh texts and positions; call every couple of UI frames. When
+ *  /data/onion-overlay-shot exists it also writes the panel to
+ *  /data/onion-overlay-panel.json for remote shots (overlay_panel_json.hpp)
+ *  and removes the switch. */
 void render(const ShellMetrics &metrics);
+
+/** Overlay off: answers a remote-shot request with shown=false. */
+void export_panel_off();
 
 } // namespace onion::shellui::overlay_mod

@@ -15,6 +15,7 @@
 #include "hooked_funcs.hpp"
 #include "ipc.hpp"
 #include "overlay_layout.hpp"
+#include "overlay_panel_json.hpp"
 #include "overlay_text_metrics.hpp"
 
 #include <onion/fg_status.hpp>
@@ -23,11 +24,17 @@
 #include <onion/overlay_stats.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "shellui_runtime.hpp"
 #include "shellui_state.hpp"
@@ -985,7 +992,153 @@ bool create_background(MonoObject *root) {
   return true;
 }
 
+/* ---- remote-shot export (overlay_panel_json.hpp) ------------------------ */
+
+namespace pj = onion::shellui::panel_json;
+
+/** Colour a slot is drawn in: a value's own warm / hot colour, else the
+ *  slot's. */
+uint32_t applied_rgb(const Slot &sl, const uint32_t *value_rgb) {
+  const uint32_t own = value_rgb && sl.role == Role::Value && sl.field >= 0 &&
+                               sl.field < of::kFieldCount
+                           ? value_rgb[sl.field]
+                           : 0u;
+  return own ? own : sl.rgb;
+}
+
+/* A switch that could not be removed is answered once, not every frame. */
+struct ShotSwitch {
+  bool stuck = false;
+  ino_t ino = 0;
+  time_t mtime = 0;
+};
+ShotSwitch g_switch;
+
+/** True when the PC asked for the panel: /data/onion-overlay-shot exists, as
+ *  an empty file or a folder. One stat() when it does not. */
+bool shot_requested(bool *is_dir) {
+  struct stat st;
+  if (stat(pj::kSwitchShellui, &st) != 0) {
+    g_switch.stuck = false;
+    return false;
+  }
+  if (g_switch.stuck && st.st_ino == g_switch.ino &&
+      st.st_mtime == g_switch.mtime)
+    return false;
+  g_switch.ino = st.st_ino;
+  g_switch.mtime = st.st_mtime;
+  *is_dir = S_ISDIR(st.st_mode);
+  return true;
+}
+
+std::string local_time_now() {
+  const time_t t = time(nullptr);
+  struct tm tm {};
+  if (!localtime_r(&t, &tm))
+    return {};
+  char b[32];
+  if (std::strftime(b, sizeof(b), "%Y-%m-%d %H:%M:%S", &tm) == 0)
+    return {};
+  return b;
+}
+
+/** Writes the JSON (.tmp, then rename) and removes the switch. */
+void write_shot(pj::Shot &shot, bool is_dir) {
+  shot.time = local_time_now();
+  shot.font_style = kFontStyle;
+  shot.font_weight = kFontWeight;
+  const std::string s = pj::to_json(shot);
+  bool ok = false;
+  int err = 0;
+  const int fd = open(pj::kTmpShellui, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd >= 0) {
+    size_t off = 0;
+    while (off < s.size()) {
+      const ssize_t n = write(fd, s.data() + off, s.size() - off);
+      if (n <= 0)
+        break;
+      off += static_cast<size_t>(n);
+    }
+    ok = off == s.size();
+    if (!ok)
+      err = errno;
+    close(fd);
+    if (ok && rename(pj::kTmpShellui, pj::kJsonShellui) != 0) {
+      ok = false;
+      err = errno;
+    }
+    if (!ok)
+      unlink(pj::kTmpShellui);
+  } else {
+    err = errno;
+  }
+  const bool removed =
+      (is_dir ? rmdir(pj::kSwitchShellui) : unlink(pj::kSwitchShellui)) == 0;
+  g_switch.stuck = !removed;
+  LOG_INFO("overlay-mod: shot panel %s (errno %d): shown=%d %s, %zu items, "
+           "%zu bytes; switch %s",
+           ok ? "written" : "NOT written", ok ? 0 : err, shot.shown ? 1 : 0,
+           shot.reason.c_str(), shot.items.size(), s.size(),
+           removed ? "removed" : "NOT removed");
+}
+
+/** The PC asked but nothing is on screen: say why. */
+void export_not_shown(const char *reason) {
+  bool is_dir = false;
+  if (!shot_requested(&is_dir))
+    return;
+  pj::Shot shot;
+  shot.reason = reason;
+  if (g_plan.layout >= 0)
+    shot.layout = of::layout_name(g_plan.layout);
+  write_shot(shot, is_dir);
+}
+
+/** The PC asked: every placed text with the colour applied, and the
+ *  background as apply_background() shows it. */
+void export_shown(const Frame &fr, const Metrics &mt, const char *tid,
+                  bool background, const uint32_t *value_rgb) {
+  bool is_dir = false;
+  if (!shot_requested(&is_dir))
+    return;
+  pj::Shot shot;
+  shot.shown = true;
+  shot.title = tid ? tid : "";
+  shot.layout = of::layout_name(g_plan.layout);
+  shot.screen_w = mt.screen_w;
+  shot.screen_h = mt.screen_h;
+  /* CreateUIFont takes an int size. */
+  shot.pt = static_cast<int>(g_plan.pt);
+  shot.big_pt = static_cast<int>(g_plan.big_pt);
+  shot.bg = background && fr.bg && fr.bg_w > 0.f && fr.bg_h > 0.f;
+  shot.bg_x = fr.bg_x;
+  shot.bg_y = fr.bg_y;
+  shot.bg_w = fr.bg_w;
+  shot.bg_h = fr.bg_h;
+  shot.bg_alpha = kBgAlpha;
+  shot.items.reserve(fr.places.size());
+  for (const Place &p : fr.places) {
+    if (p.slot < 0 || p.slot >= static_cast<int>(g_plan.slots.size()))
+      continue;
+    const Slot &sl = g_plan.slots[p.slot];
+    pj::Item it;
+    it.slot = p.slot;
+    it.text = p.text;
+    it.x = p.x;
+    it.y = p.y;
+    it.w = p.w;
+    it.h = p.h;
+    it.mt = p.margin_top;
+    it.rgb = applied_rgb(sl, value_rgb);
+    it.big = sl.big;
+    shot.items.push_back(std::move(it));
+  }
+  write_shot(shot, is_dir);
+}
+
 } // namespace
+
+void export_panel_off() { export_not_shown("overlay off"); }
 
 uint64_t active_fields(const onion::Settings &cfg) {
   if (!cfg.overlay_enabled)
@@ -1136,14 +1289,18 @@ bool rebuild() {
 }
 
 void render(const ShellMetrics &metrics) {
-  if (!g_plan.created || g_plan.slots.empty())
+  if (!g_plan.created || g_plan.slots.empty()) {
+    export_not_shown("overlay not built yet");
     return;
+  }
   const ShelluiOverlaySnapshot snap = shellui_overlay_snapshot();
   const onion::Settings &cfg = snap.settings;
   if (!cfg.overlay_enabled || cfg.overlay_layout != g_plan.layout ||
       active_fields(cfg) != g_plan.mask ||
-      cfg.overlay_font_size != g_plan.font_size)
+      cfg.overlay_font_size != g_plan.font_size) {
+    export_not_shown("overlay rebuild pending");
     return; /* rebuild pending */
+  }
 
   Sources src;
   src.cfg = &cfg;
@@ -1179,8 +1336,10 @@ void render(const ShellMetrics &metrics) {
   }
 
   const Metrics mt = metrics_for(snap);
-  if (mt.screen_w <= 1.f || mt.screen_h <= 1.f)
+  if (mt.screen_w <= 1.f || mt.screen_h <= 1.f) {
+    export_not_shown("screen size unknown");
     return;
+  }
   Frame fr;
   if (g_plan.layout == of::kLayoutDetail)
     layout_detail(items, mt, &fr);
@@ -1190,21 +1349,22 @@ void render(const ShellMetrics &metrics) {
     layout_bar(items, mt, &fr);
 
   MonoObject *root = game_root();
-  if (!root)
+  if (!root) {
+    export_not_shown("game scene not ready");
     return;
+  }
   std::vector<const Place *> by_slot(g_plan.slots.size(), nullptr);
   for (const Place &p : fr.places)
     if (p.slot >= 0 && p.slot < static_cast<int>(by_slot.size()))
       by_slot[p.slot] = &p;
-  for (int i = 0; i < static_cast<int>(g_plan.slots.size()); ++i) {
-    const Slot &sl = g_plan.slots[i];
-    const uint32_t own = sl.role == Role::Value && sl.field >= 0 &&
-                                 sl.field < of::kFieldCount
-                             ? value_rgb[sl.field]
-                             : 0u;
-    apply_slot(root, i, g_plan.slots[i], by_slot[i], own ? own : sl.rgb);
-  }
+  for (int i = 0; i < static_cast<int>(g_plan.slots.size()); ++i)
+    apply_slot(root, i, g_plan.slots[i], by_slot[i],
+               applied_rgb(g_plan.slots[i], value_rgb));
   apply_background(root, fr, cfg.overlay_background);
+  if (fr.places.empty())
+    export_not_shown("no field has a value yet");
+  else
+    export_shown(fr, mt, tid, cfg.overlay_background, value_rgb);
 }
 
 } // namespace onion::shellui::overlay_mod

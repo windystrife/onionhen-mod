@@ -7,6 +7,8 @@
 #include <onion/overlay_stats.h>
 #include <onion/settings.hpp>
 
+#include "overlay_panel_json.hpp"
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +17,7 @@
 namespace {
 
 namespace of = onion::overlay_fields;
+namespace pj = onion::shellui::panel_json;
 
 bool near(float a, float b, float eps) { return std::fabs(a - b) <= eps; }
 
@@ -188,6 +191,65 @@ int test_gtavi_only_fields() {
   return 0;
 }
 
+int test_panel_json() {
+  TEST_ASSERT_TRUE(pj::num(12.f) == "12");
+  TEST_ASSERT_TRUE(pj::num(12.5f) == "12.5");
+  TEST_ASSERT_TRUE(pj::num(180.f / 255.f) == "0.706");
+  TEST_ASSERT_TRUE(pj::num(-0.0001f) == "0");
+  TEST_ASSERT_TRUE(pj::num(NAN) == "0");
+
+  pj::Shot off;
+  off.reason = "overlay off";
+  TEST_ASSERT_TRUE(pj::to_json(off) ==
+                   "{\"v\":1,\"shown\":false,\"reason\":\"overlay off\","
+                   "\"time\":\"\",\"title\":\"\",\"layout\":\"\","
+                   "\"screen_w\":0,\"screen_h\":0,\"pt\":0,\"big_pt\":0,"
+                   "\"font_style\":0,\"font_weight\":0,\"bg\":null,"
+                   "\"items\":[]}\n");
+
+  pj::Shot s;
+  s.shown = true;
+  s.time = "2026-12-07 15:20:01";
+  s.title = "PPSA38500";
+  s.layout = "bar";
+  s.screen_w = 1920.f;
+  s.screen_h = 1080.f;
+  s.pt = 22;
+  s.big_pt = 35;
+  s.font_style = 1;
+  s.font_weight = 900;
+  s.bg = true;
+  s.bg_w = 1920.f;
+  s.bg_h = 30.f;
+  s.bg_alpha = 180.f / 255.f;
+  pj::Item a;
+  a.slot = 3;
+  a.text = "FPS";
+  a.x = 12.f;
+  a.y = 8.f;
+  a.w = 40.25f;
+  a.h = 30.f;
+  a.mt = 4.f;
+  a.rgb = 0x7FD1FFu;
+  pj::Item b;
+  b.slot = 4;
+  b.text = "71\xC2\xB0" "C \"q\" \\ \n\x01"; /* UTF-8 degree, quote, bs */
+  b.big = true;
+  s.items = {a, b};
+  const std::string j = pj::to_json(s);
+  TEST_ASSERT_TRUE(j.find("\"bg\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":30,"
+                          "\"rgba\":[0,0,0,0.706]}") != std::string::npos);
+  TEST_ASSERT_TRUE(j.find("{\"slot\":3,\"text\":\"FPS\",\"x\":12,\"y\":8,"
+                          "\"w\":40.25,\"h\":30,\"mt\":4,\"rgb\":\"7FD1FF\","
+                          "\"big\":false}") != std::string::npos);
+  TEST_ASSERT_TRUE(j.find("\"text\":\"71\xC2\xB0" "C \\\"q\\\" \\\\ \\n\\u0001\"") !=
+                   std::string::npos);
+  TEST_ASSERT_TRUE(j.find("\"big\":true}]}\n") != std::string::npos);
+  TEST_ASSERT_TRUE(j.find("\"font_style\":1,\"font_weight\":900,") !=
+                   std::string::npos);
+  return 0;
+}
+
 } // namespace
 
 extern "C" int test_overlay_mod_suite(void) {
@@ -204,6 +266,7 @@ extern "C" int test_overlay_mod_suite(void) {
   failures += onion_test_run("overlay_mod.frame_stats_split_resync",
                              test_frame_stats_split_and_resync);
   failures += onion_test_run("overlay_mod.gtavi_only", test_gtavi_only_fields);
+  failures += onion_test_run("overlay_mod.panel_json", test_panel_json);
   failures += onion_test_run("overlay_mod.record_layout",
                              test_stats_record_layout);
   return failures;
