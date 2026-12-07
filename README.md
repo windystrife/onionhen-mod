@@ -88,16 +88,110 @@ GPL source and the mod on top of it.
 - **Colours:** temperatures and fan duty turn amber or red as they rise
   (70 / 85 °C, 70 / 90 %).
 
+### Overlay fields
+
+Every field can be switched on or off in *Toolbox → Monitoring & Display →
+Overlay fields*. The first column is the name in that menu, the second the
+short label the Compact layout draws. Fields marked **GTA VI only** are listed
+again in the next section.
+
+**PERF**
+
+| Field | Label | Shows | Example |
+|---|---|---|---|
+| FPS | FPS | Frames per second of the running title | `60` |
+| FRAME | FT | Frame time | `16.7ms` |
+| 1% LOW / 0.1% LOW | 1%L / 0.1%L | FPS of the slowest 1 % / 0.1 % of frames | `52` |
+| FPS MAX | MAX | Highest FPS in the window | `61` |
+| FRAME P50 / P95 / P99 | P50 / P95 / P99 | Frame-time percentiles | `17.1ms` |
+| STUTTER | STUT | Frames much longer than the median | `3` |
+| FPS V-SYNC | VSYNC | Display flips per second | `120` |
+| FPS SOURCE | SRC | Where FPS is read from | `VSYNC` |
+| RES | RES | Output resolution and refresh | `3840x2160@120` |
+| RENDER | RENDER | Internal render resolution before upscaling | `1920x1080` |
+| FRAME TOTAL | FRAME | Frames shown per second, generated ones included (**GTA VI only**) | `119.9` |
+| FRAME REAL | REAL | Frames the game rendered per second (**GTA VI only**) | `40.0` |
+| FRAME GEN | GEN | Generated frames per second, FRAME minus REAL (**GTA VI only**) | `79.9` |
+| FG | FG | Frame generation: real → shown rate and mode (**GTA VI only**) | `40.0 → 119.9 (x3 MVFG)` |
+| UPSCALE | UPS | Upscaler and its input → output (**GTA VI only**) | `FSR4 1080p → 1440p` |
+| OUTPUT | OUT | Picture the FG tool presents (**GTA VI only**) | `HDR 10-BIT` |
+| GPU TIME | GPU | GPU time per frame, plus frame-gen cost (**GTA VI only**) | `21.4ms +3.6 FG` |
+
+**CPU**
+
+| Field | Label | Shows | Example |
+|---|---|---|---|
+| CPU TEMP | CPU | CPU temperature | `62°C` |
+| CPU | CPU | Average CPU use | `38%` |
+| CPU ALL | CPU | Use of each of the 8 cores | `40 35 52 …` |
+| CPU THREAD | THR | The two busiest threads of the title, CPU ms per frame | `Main 9.8 \| Render 7.1ms` |
+| GAME CPU | GAME | All threads of the title together, in busy cores | `3.42 cores` |
+
+**GPU**
+
+| Field | Label | Shows | Example |
+|---|---|---|---|
+| GPU TEMP | GPU | GPU temperature | `66°C` |
+| VRAM | VRAM | Video memory in use | `71%` |
+| DRAWS | DRAW | Draw calls per frame; `~` = lower bound (**GTA VI only**) | `7328` |
+| PRIMS | PRIM | Primitives sent per frame, before culling (**GTA VI only**) | `1.40M` |
+| GPU CLOCK | GPU | GPU clock (**GTA VI only**) | `2230MHz` |
+
+**MEM**
+
+| Field | Label | Shows | Example |
+|---|---|---|---|
+| RAM | RAM | System memory in use | `5120MB` |
+| RSS | RSS | Resident memory of the title | `9800MB` |
+| THREADS | THR | Threads of the title | `142` |
+| PROC | PROC | Running processes | `61` |
+
+**PWR**
+
+| Field | Label | Shows | Example |
+|---|---|---|---|
+| PWR | PWR | Power draw | `180W` |
+| APU POWER | APU | APU power | `121W` |
+| FAN | FAN | Fan duty | `45%` |
+| FAN MODE | FAN | Fan threshold set in OnionHEN, or AUTO | `AUTO` |
+| POWER TIME | PTIME | Total powered-on hours | `812h` |
+| BOOTS | BOOTS | Boot count | `530` |
+| PWRCAUSE | CAUSE | Code of the last power-on cause | `2` |
+
+**NET / SYS**
+
+| Field | Label | Shows | Example |
+|---|---|---|---|
+| IP | IP | Console IP address | `192.168.1.10` |
+| NET | NET | Network down / up | `120/14 KB/s` |
+| TID | TID | Title ID of the running game | `PPSA38500` |
+| APP VER | VER | Game version | `01.002.003` |
+| GAME SDK | SDK | SDK the game was built with | `10.00` |
+| FW | FW | System firmware | `4.03` |
+| MODEL | MODEL | Console model | `CFI-1216A` |
+| UPTIME | UP | Time since boot | `02h15m` |
+| KSTUFF | KSTUFF | Whether kstuff is loaded | `ON` |
+| USER | USER | Signed-in user ID | `0x1A2B3C4D` |
+
+A field with nothing to show yet is left out of the line.
+
 ### GTA VI-only fields
 
-Some fields come from the FSR4 / frame-generation payload's status file,
-`/data/ps5-fg-status.txt`. That payload runs only in GTA VI (`PPSA38500`):
+These fields come from the FSR4 / frame-generation payload that runs inside
+GTA VI (`PPSA38500`). It writes them to `/data/ps5-fg-status.txt` (and GPU
+CLOCK to its sensor file); OnionHEN only reads and draws them:
 
-- FG, UPSCALE
-- FRAME TOTAL, FRAME REAL, FRAME GEN
-- OUTPUT (HDR / SDR)
-- DRAWS, GPU TIME, PRIMS
-- GPU CLOCK
+| Field | Where the number comes from |
+|---|---|
+| FG | `fg=` / `base=` / `out=`: frame generation on or off, real → shown rate, mode |
+| UPSCALE | `ups=` / `rin=` / `rout=`: upscaler, input and output resolution |
+| FRAME TOTAL, FRAME REAL | `total=` / `real=` (measured), else `out=` / `base=` |
+| FRAME GEN | FRAME TOTAL minus FRAME REAL |
+| OUTPUT | `hdr=`: HDR 10-bit or SDR 8-bit |
+| DRAWS | `draws=` / `dapx=`: draw calls the payload counts in the frame |
+| PRIMS | `prims=` / `papx=`: primitives sent per frame |
+| GPU TIME | `gpu=` / `gb=` / `gfg=`: GPU ms per frame, GPU-bound share, frame-gen cost |
+| GPU CLOCK | GPU MHz from the payload's sensor line |
 
 The overlay hides these fields in every other title, even when an old status
 file is still fresh. In the field menu they are marked **GTA VI only**. To
@@ -145,6 +239,7 @@ to it.
 
 | Date | Change |
 |---|---|
+| 2026-12-07 | README: full table of overlay fields (menu name, label, what it shows, example) and of the GTA VI-only fields with the status-line keys they come from. |
 | 2026-12-07 | OnionHEN's own DRAWS counter is OFF after two console reboots while it ran; DRAWS comes from the FG payload's `draws=` again (GTA VI only). |
 | 2026-12-07 | Safety after a console reboot (cause unknown): DRAWS reads the title's page tables only once per scan and then reads only pages it saw mapped, and no page-table pointer outside RAM is ever followed (also for the other cross-process readers). |
 | 2026-12-07 | Remote shots: create `/data/onion-overlay-shot` (empty file or folder) and the overlay writes the panel it shows (texts, places, colours, font size, background) to `/data/onion-overlay-panel.json`, then removes the switch. A PC tool can redraw the panel onto a shot of the game buffer, which never has it. |

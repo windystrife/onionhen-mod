@@ -149,8 +149,8 @@ inline constexpr FieldInfo kFields[kFieldCount] = {
    * threads by name with CPU ms per frame, and all title threads in cores. */
   {kThrCpu,   "thr_cpu",   "THR",    "CPU THREAD",   Group::Cpu,  Source::Sys,     false},
   {kGameCpu,  "game_cpu",  "GAME",   "GAME CPU",     Group::Cpu,  Source::Sys,     false},
-  /* Draw calls per frame, counted in the title by the onion_drawstat plugin
-   * (plugins/drawstat) and divided by flips in daemon_draw_stat.cpp. */
+  /* Draw calls per frame, from draws= of the FG tool's status line (the
+   * daemon's own count, daemon_draw_scan.cpp, is off: ONION_DRAW_SCAN). */
   {kDraws,    "draws",     "DRAW",   "DRAWS",        Group::Gpu,  Source::Sys,     false},
   /* Frame generation and upscaling as the FG tool in the title reports them
    * in /data/ps5-fg-status.txt (onion/fg_status.hpp, daemon_fg_status.cpp). */
