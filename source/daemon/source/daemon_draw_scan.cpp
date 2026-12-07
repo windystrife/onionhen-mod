@@ -27,6 +27,17 @@
  *            64 KiB blocks around them; the most draws of the tick is the
  *            last fully recorded frame (a frame still being recorded, or
  *            one whose kick slot was reused, walks shorter).
+ *
+ * Page tables are read only in Enum (~40 ms per scan). Every later read goes
+ * through the page map Enum kept (g.map: writable, cached leaves below
+ * kPhysTop), never through a fresh walk: a table page the title frees while
+ * it is being walked can be reused and read back as garbage addresses, and a
+ * DMAP read of device memory or a protected range takes the whole console
+ * down (the PS5 rebooted on 12-07 with 20261207e + the FSR4 tool loaded;
+ * cause unknown, this route removes the risk). A page in g.map that the title
+ * has since released is still RAM, so reading it is harmless; it only gives
+ * a wrong walk until the next scan. Table pointers are checked against
+ * kPhysTop before they are read.
  * Ten quiet seconds in Track (no chain with a draw) start a new scan, at most
  * every two minutes.
  *
@@ -119,6 +130,11 @@ struct State {
   uint64_t retry_ns = 0;
 
   std::vector<Run> runs;
+  /* VA -> PA map of the last Enum, sorted by VA: the only way reads after
+   * Enum find a physical page. */
+  std::vector<Run> map;
+  uint64_t per_gib[20] = {};
+  uint64_t skip_table = 0;
   bool runs_overflow = false;
   size_t run_i = 0;
   uint64_t run_off = 0;
@@ -174,6 +190,7 @@ template <class T> void release(std::vector<T> &v) { std::vector<T>().swap(v); }
 
 void reset_state() {
   release(g.runs);
+  release(g.map);
   release(g.blocks);
   release(g.links);
   release(g.heads);
@@ -189,36 +206,32 @@ void reset_state() {
 
 /* ---- page tables ---------------------------------------------------------- */
 
+/* Reads one page-table page. The pointer must lie in RAM (below kPhysTop):
+ * never read a DMAP address made from a garbage entry. */
 bool read_table(uint64_t entry, uint64_t *t) {
-  return kernel_copyout(static_cast<intptr_t>(g.ctx.dmap + (entry & kAddrMask)),
-                        t, 512 * sizeof(uint64_t)) == 0;
+  const uint64_t pa = entry & kAddrMask;
+  if (pa == 0 || pa + kPage > kPhysTop) {
+    ++g.skip_table;
+    return false;
+  }
+  return kernel_copyout(static_cast<intptr_t>(g.ctx.dmap + pa), t,
+                        512 * sizeof(uint64_t)) == 0;
 }
 
-/* VA -> PA of a mapped, cached page in RAM; *lim = end of that page. */
+/* VA -> PA through the map of the last Enum (no page-table read);
+ * *lim = end of that phys-contiguous run. */
 bool translate(uint64_t va, uint64_t *pa, uint64_t *lim) {
-  uint64_t table = g.ctx.cr3 & kAddrMask;
-  for (int shift = 39; shift >= 12; shift -= 9) {
-    uint64_t e = 0;
-    const uint64_t slot = table + ((va >> shift) & 0x1FFull) * 8u;
-    if (kernel_copyout(static_cast<intptr_t>(g.ctx.dmap + slot), &e,
-                       sizeof(e)) != 0)
-      return false;
-    if ((e & kPtePresent) == 0)
-      return false;
-    if (shift == 12 || (shift <= 30 && (e & kPteLarge) != 0)) {
-      if ((e & kPtePcd) != 0)
-        return false;
-      const uint64_t size = 1ull << shift;
-      const uint64_t base = e & kAddrMask & ~(size - 1u);
-      if (base + size > kPhysTop)
-        return false;
-      *pa = base | (va & (size - 1u));
-      *lim = base + size;
-      return true;
-    }
-    table = e & kAddrMask;
-  }
-  return false;
+  const auto it = std::upper_bound(
+      g.map.begin(), g.map.end(), va,
+      [](uint64_t v, const Run &r) { return v < r.va; });
+  if (it == g.map.begin())
+    return false;
+  const Run &r = *(it - 1);
+  if (va >= r.va + r.len)
+    return false;
+  *pa = r.pa + (va - r.va);
+  *lim = r.pa + r.len;
+  return true;
 }
 
 /* Copies up to n bytes at va, page by page, stopping at the first page that
@@ -255,6 +268,11 @@ void add_leaf(uint64_t va, uint64_t pte, uint64_t size) {
     return;
   }
   g.mapped += size;
+  {
+    const uint64_t gi = pa >> 30;
+    if (gi < sizeof(g.per_gib) / sizeof(g.per_gib[0]))
+      g.per_gib[gi] += size;
+  }
   if (!g.runs.empty()) {
     Run &r = g.runs.back();
     if (r.va + r.len == va && r.pa + r.len == pa &&
@@ -393,6 +411,9 @@ void log_kick(const Walk &w) {
 
 void start_scan(uint64_t now) {
   release(g.runs);
+  release(g.map);
+  std::memset(g.per_gib, 0, sizeof(g.per_gib));
+  g.skip_table = 0;
   release(g.links);
   release(g.heads);
   g.runs_overflow = false;
@@ -429,6 +450,23 @@ void tick_enum(uint64_t now) {
            static_cast<unsigned long long>(ms), g.runs.size(), gib(g.mapped),
            gib(g.skip_ro), mib(g.skip_pcd), mib(g.skip_phys),
            g.runs_overflow ? ", run list FULL (rest not scanned)" : "");
+  {
+    /* Where the title's pages sit in physical memory, per GiB (MiB). */
+    char line[20 * 12 + 1];
+    size_t len = 0;
+    for (size_t i = 0; i < sizeof(g.per_gib) / sizeof(g.per_gib[0]); ++i) {
+      if (g.per_gib[i] == 0)
+        continue;
+      len += static_cast<size_t>(std::snprintf(
+          line + len, sizeof(line) - len, "%zu:%.0f ", i, mib(g.per_gib[i])));
+      if (len >= sizeof(line))
+        break;
+    }
+    line[std::min(len, sizeof(line) - 1)] = '\0';
+    LOG_INFO("draw-scan: phys map (GiB:MiB) %s; table pointers refused %llu",
+             len ? line : "(none)",
+             static_cast<unsigned long long>(g.skip_table));
+  }
   if (!ok || g.runs.empty()) {
     g.retry_ns = now + kEnumRetryNs;
     g.phase = Phase::Wait;
@@ -512,6 +550,8 @@ void tick_sample(uint64_t now) {
            static_cast<unsigned long long>((now - g.scan_start_ns) / kNsPerSec),
            static_cast<unsigned long long>(g.flagged), mib(total),
            g.blocks.size(), g.blocks_overflow ? " (list FULL)" : "");
+  /* Keep the whole page map for walks; scan only the PM4 blocks. */
+  g.map.swap(g.runs);
   g.runs.swap(g.blocks);
   release(g.blocks);
   g.run_i = 0;

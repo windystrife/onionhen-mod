@@ -137,6 +137,7 @@ to it.
 
 | Date | Change |
 |---|---|
+| 2026-12-07 | Safety after a console reboot (cause unknown): DRAWS reads the title's page tables only once per scan and then reads only pages it saw mapped, and no page-table pointer outside RAM is ever followed (also for the other cross-process readers). |
 | 2026-12-07 | Remote shots: create `/data/onion-overlay-shot` (empty file or folder) and the overlay writes the panel it shows (texts, places, colours, font size, background) to `/data/onion-overlay-panel.json`, then removes the switch. A PC tool can redraw the panel onto a shot of the game buffer, which never has it. |
 | 2026-12-07 | DRAWS shows after about a minute instead of never: OnionHEN reads 512 bytes of each 64 KiB block first and reads in full only the blocks that hold GPU commands (reading all of a title's memory took ~40 minutes). |
 | 2026-12-07 | DRAWS counted by OnionHEN itself from the title's command stream (any title, no FG payload). DRAWS is no longer GTA VI only. |

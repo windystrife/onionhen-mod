@@ -15,6 +15,10 @@ namespace {
 constexpr uint64_t kPtePresent = 1;
 constexpr uint64_t kPteLarge = 128;
 constexpr uint64_t kPhysMask52 = (1ULL << 52) - 1ULL;
+/* OnionHEN Mod: page-table pages live in RAM. A table pointer above this is
+ * garbage (a table page freed and reused mid-walk) and is never read: a DMAP
+ * read of device memory or a protected range can take the console down. */
+constexpr uint64_t kTableTop = 0x500000000ULL;
 
 int pmap_offset(uint32_t fw_raw) {
   /* kernel_get_fw_version is 0xAABB0000; util_system_fw_major is >> 16. */
@@ -74,6 +78,8 @@ uint64_t virt2phys(uintptr_t addr, uint64_t dmap, uint64_t pml,
       return inner;
     }
     inner &= kPhysMask52 - ((1ULL << 12) - 1ULL);
+    if (inner == 0 || inner + 0x1000ULL > kTableTop)
+      return static_cast<uint64_t>(-1);
     pml = inner;
   }
   return static_cast<uint64_t>(-1);
