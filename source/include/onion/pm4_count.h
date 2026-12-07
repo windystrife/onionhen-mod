@@ -169,7 +169,9 @@ static inline int onion_pm4_count(uint64_t va, uint32_t dwords,
   if (max_dwords == 0)
     max_dwords = ONION_PM4_DEFAULT_MAX_DWORDS;
 
-  stack[sp] = (onion_pm4_pending){va, dwords};
+  /* Member stores, not a compound literal: C++ includes this too. */
+  stack[sp].va = va;
+  stack[sp].dwords = dwords;
   depth_of[sp] = 0;
   ++sp;
 
@@ -253,7 +255,8 @@ static inline int onion_pm4_count(uint64_t va, uint32_t dwords,
             if (depth + 1u < ONION_PM4_MAX_DEPTH &&
                 sp < (uint32_t)(sizeof(stack) / sizeof(stack[0]))) {
               ++out->ib_follows;
-              stack[sp] = (onion_pm4_pending){ib_va, ib_dwords};
+              stack[sp].va = ib_va;
+              stack[sp].dwords = ib_dwords;
               depth_of[sp] = depth + 1u;
               ++sp;
             }

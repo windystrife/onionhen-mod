@@ -355,10 +355,10 @@ bool field_text(int f, const Sources &s, char *buf, size_t n, uint32_t *rgb) {
                   static_cast<double>(s.sys.thr_total_milli) / 1000.0);
     return true;
   case of::kDraws:
-    /* Draw packets per frame, from draws= / dapx= of the FG tool's status
-     * line. A tilde means some of them are multi-draw packets whose real draw
-     * count the walk could not read: the figure is then a floor, so it is
-     * never shown as if it were exact. */
+    /* Draw packets per frame, counted by the daemon from the title's own
+     * command stream (daemon_draw_scan.cpp), any title. A tilde means some of
+     * them are multi-draw packets whose real draw count lives in GPU memory:
+     * the figure is then a floor, so it is never shown as if it were exact. */
     if (!sys_has(s, ONION_SYS_DRAWS))
       return false;
     std::snprintf(buf, n, "%s%u", s.sys.draw_multi_pct >= 5 ? "~" : "",

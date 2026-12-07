@@ -96,7 +96,7 @@ Some fields come from the FSR4 / frame-generation payload's status file,
 - FG, UPSCALE
 - FRAME TOTAL, FRAME REAL, FRAME GEN
 - OUTPUT (HDR / SDR)
-- DRAWS, GPU TIME, PRIMS
+- GPU TIME, PRIMS
 - GPU CLOCK
 
 The overlay hides these fields in every other title, even when an old status
@@ -104,8 +104,25 @@ file is still fresh. In the field menu they are marked **GTA VI only**. To
 support another title ID, add it to `kGtaViTitleIds` in
 `source/libonion_settings/include/onion/overlay_fields.hpp`.
 
-DRAWS and PRIMS are counted by the FG payload, not by OnionHEN. A `~` before
-DRAWS means the figure is a lower bound.
+PRIMS is counted by the FG payload, not by OnionHEN.
+
+### DRAWS
+
+DRAWS is counted by OnionHEN itself, in every title, without the FG payload.
+The daemon reads the title's command stream from outside the title, read-only:
+
+1. About 30 s after a title starts, it walks the title's page tables.
+2. It reads the title's writable memory in ~90 ms slices and collects every
+   `INDIRECT_BUFFER` packet that has the CHAIN bit.
+3. A frame is a short kick that chains through segment after segment. The
+   heads of those chains are the links that no other chain leads into.
+4. Every second it walks the best heads again and counts draw packets. The
+   chain with the most draws is the last fully recorded frame.
+
+The overlay shows the median of the last three seconds. A `~` before the
+number means it is a lower bound: some of the draws are multi-draw packets
+whose real count lives in GPU memory. Uncached pages and pages above RAM are
+never read. Logs: `draw-scan:` lines in `/data/OnionHEN/OnionHEN.log`.
 
 ### Install
 
@@ -118,6 +135,7 @@ to it.
 
 | Date | Change |
 |---|---|
+| 2026-12-07 | DRAWS counted by OnionHEN itself from the title's command stream (any title, no FG payload). DRAWS is no longer GTA VI only. |
 | 2026-12-07 | Rebased onto upstream v1.0.0-beta3 (`446944d`): runtime singleton, kqueue housekeeping, event-driven FPS sampler, LLVM 18 / Python packer build. GTA VI-only fields are hidden in other titles and marked in the field menu. |
 | 2026-12-07 | Hang fix: the stats thread no longer looks up `sceKernelGetSocClock`. Toolbox opens again with the overlay on. |
 | 2026-12-06 | DRAWS / GPU TIME / PRIMS from the FG status line. UPS shows FSR4 full. APU W and GPU MHz read by the mod itself. FG rates sit next to FPS, with one decimal. |

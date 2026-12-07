@@ -13,6 +13,7 @@
  */
 #include "daemon_ops.hpp"
 #include "daemon_render_res.hpp"
+#include "daemon_draw_scan.hpp"
 #include "daemon_draw_stat.hpp"
 #include "daemon_fg_status.hpp"
 #include "daemon_thread_cpu.hpp"
@@ -863,9 +864,12 @@ void *sys_stats_thread(void *args) noexcept {
       fg_fresh = onion::daemon::fg_status::probe(
           title_running ? std::string_view(title.tid) : std::string_view(),
           &rec);
-      /* DRAWS / PRIMS / GPU TIME too, each only when the line carried it. */
+      /* PRIMS / GPU TIME too, each only when the line carried it. DRAWS no
+       * longer comes from the line (owner 12-07: not tied to FSR4); the
+       * daemon counts it itself below. */
       if (fg_fresh)
-        bits |= ONION_SYS_FG | onion::fg_status::rstat_bits(rec);
+        bits |= ONION_SYS_FG |
+                (onion::fg_status::rstat_bits(rec) & ~ONION_SYS_DRAWS);
     } else {
       onion::daemon::fg_status::field_off();
     }
@@ -921,6 +925,16 @@ void *sys_stats_thread(void *args) noexcept {
         title_running && title.pid > 0 &&
         onion::daemon::thread_cpu::probe(title.pid, &rec))
       bits |= ONION_SYS_THREAD_CPU;
+
+    /* Draw calls per frame, counted by the daemon from the title's own
+     * command stream (daemon_draw_scan.cpp): read-only, any title, no FG
+     * tool. */
+    if (of::has(mask, of::kDraws) && title_running && title.pid > 0) {
+      if (onion::daemon::draw_scan::probe(title.pid, &rec))
+        bits |= ONION_SYS_DRAWS;
+    } else if (!of::has(mask, of::kDraws)) {
+      onion::daemon::draw_scan::field_off();
+    }
 
 #if ONION_DRAWSTAT_ROUTE
     /* Draw calls per frame: counted inside the title by the
