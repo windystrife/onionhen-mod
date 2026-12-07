@@ -930,7 +930,13 @@ void *sys_stats_thread(void *args) noexcept {
      * command stream (daemon_draw_scan.cpp): read-only, any title, no FG
      * tool. */
     if (of::has(mask, of::kDraws) && title_running && title.pid > 0) {
-      if (onion::daemon::draw_scan::probe(title.pid, &rec))
+      /* The FG tool's own draws= of this tick, for the comparison in the
+       * draw-scan minute log only. */
+      const uint32_t fg_draws =
+          (fg_fresh && rec.draw_state == onion::fg_status::kDrawStateFgTool)
+              ? rec.draw_calls
+              : 0u;
+      if (onion::daemon::draw_scan::probe(title.pid, fg_draws, &rec))
         bits |= ONION_SYS_DRAWS;
     } else if (!of::has(mask, of::kDraws)) {
       onion::daemon::draw_scan::field_off();

@@ -141,6 +141,7 @@ struct State {
   uint32_t m_min = 0, m_max = 0;
   uint64_t m_walk_ns = 0;
   uint64_t m_best_src = 0;
+  uint32_t m_fg_n = 0, m_fg_min = 0, m_fg_max = 0;
 
   std::vector<uint8_t> chunk;
   std::vector<uint32_t> scratch;
@@ -522,18 +523,21 @@ void minute_log(uint64_t now) {
     ++g.minute_logs;
     LOG_INFO("draw-scan: a minute - ticks %u, with draws %u, draws min %u max "
              "%u (shown %u), best head 0x%llx, walks %u avg %llu us, window "
-             "candidates %u, watching %zu, windows %zu",
+             "candidates %u, watching %zu, windows %zu | FG tool draws= "
+             "%u ticks, min %u max %u",
              g.m_ticks, g.m_ok, g.m_min, g.m_max,
              ds::median3(g.samples, g.nsamp),
              static_cast<unsigned long long>(g.m_best_src), g.m_walks,
              static_cast<unsigned long long>(
                  g.m_walks ? g.m_walk_ns / g.m_walks / 1000u : 0u),
-             g.m_cands, g.watch.size(), g.windows.size());
+             g.m_cands, g.watch.size(), g.windows.size(), g.m_fg_n,
+             g.m_fg_min, g.m_fg_max);
   }
   g.m_ticks = g.m_ok = g.m_walks = g.m_cands = 0;
   g.m_min = g.m_max = 0;
   g.m_walk_ns = 0;
   g.m_best_src = 0;
+  g.m_fg_n = g.m_fg_min = g.m_fg_max = 0;
 }
 
 void tick_track(uint64_t now) {
@@ -625,9 +629,16 @@ void tick_track(uint64_t now) {
 
 } // namespace
 
-bool probe(pid_t pid, OnionSysStats *rec) {
+bool probe(pid_t pid, OnionSysStats *rec) { return probe(pid, 0, rec); }
+
+bool probe(pid_t pid, uint32_t fg_draws, OnionSysStats *rec) {
   if (pid <= 0 || rec == nullptr)
     return false;
+  if (fg_draws != 0 && pid == g.pid) {
+    ++g.m_fg_n;
+    g.m_fg_min = g.m_fg_min ? std::min(g.m_fg_min, fg_draws) : fg_draws;
+    g.m_fg_max = std::max(g.m_fg_max, fg_draws);
+  }
   const uint64_t now = now_ns();
   if (pid != g.pid) {
     reset_state();

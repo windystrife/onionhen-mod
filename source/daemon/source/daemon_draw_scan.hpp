@@ -7,6 +7,7 @@
 
 #include <onion/overlay_stats.h>
 
+#include <cstdint>
 #include <sys/types.h>
 
 namespace onion::daemon::draw_scan {
@@ -27,6 +28,11 @@ namespace onion::daemon::draw_scan {
  * value worth publishing. Logs "draw-scan:" lines.
  */
 bool probe(pid_t pid, OnionSysStats *rec);
+
+/** Same, also noting the FG tool's draws= of this tick (0 = none) for the
+ *  minute log only, so a hardware run compares the two counts on the same
+ *  frames. The overlay never shows the FG number. */
+bool probe(pid_t pid, uint32_t fg_draws, OnionSysStats *rec);
 
 /** Call while the field is off: drops all state and memory. */
 void field_off();
