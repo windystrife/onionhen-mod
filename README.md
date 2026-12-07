@@ -96,7 +96,7 @@ Some fields come from the FSR4 / frame-generation payload's status file,
 - FG, UPSCALE
 - FRAME TOTAL, FRAME REAL, FRAME GEN
 - OUTPUT (HDR / SDR)
-- GPU TIME, PRIMS
+- DRAWS, GPU TIME, PRIMS
 - GPU CLOCK
 
 The overlay hides these fields in every other title, even when an old status
@@ -104,12 +104,20 @@ file is still fresh. In the field menu they are marked **GTA VI only**. To
 support another title ID, add it to `kGtaViTitleIds` in
 `source/libonion_settings/include/onion/overlay_fields.hpp`.
 
-PRIMS is counted by the FG payload, not by OnionHEN.
+DRAWS and PRIMS are counted by the FG payload, not by OnionHEN.
 
 ### DRAWS
 
-DRAWS is counted by OnionHEN itself, in every title, without the FG payload.
-The daemon reads the title's command stream from outside the title, read-only:
+DRAWS comes from the FG payload's `draws=` (GTA VI only). OnionHEN's own
+counter, described below, is built but **off** (`ONION_DRAW_SCAN` in
+`source/daemon/source/daemon_stats.cpp`): the PS5 rebooted twice on
+2026-12-07 while it ran. Its walks made about 10,000 kernel reads a second,
+and the SDK's kernel read/write primitive takes no lock, so another thread
+using it at the same moment can send a kernel read or write to the wrong
+address. It stays off until that is serialised and proven on long runs.
+
+How the own counter works (when built with `ONION_DRAW_SCAN=1`): the daemon
+reads the title's command stream from outside the title, read-only:
 
 1. About 30 s after a title starts, it walks the title's page tables.
 2. It reads 512 bytes of every 64 KiB block of the title's writable memory to
@@ -137,6 +145,7 @@ to it.
 
 | Date | Change |
 |---|---|
+| 2026-12-07 | OnionHEN's own DRAWS counter is OFF after two console reboots while it ran; DRAWS comes from the FG payload's `draws=` again (GTA VI only). |
 | 2026-12-07 | Safety after a console reboot (cause unknown): DRAWS reads the title's page tables only once per scan and then reads only pages it saw mapped, and no page-table pointer outside RAM is ever followed (also for the other cross-process readers). |
 | 2026-12-07 | Remote shots: create `/data/onion-overlay-shot` (empty file or folder) and the overlay writes the panel it shows (texts, places, colours, font size, background) to `/data/onion-overlay-panel.json`, then removes the switch. A PC tool can redraw the panel onto a shot of the game buffer, which never has it. |
 | 2026-12-07 | DRAWS shows after about a minute instead of never: OnionHEN reads 512 bytes of each 64 KiB block first and reads in full only the blocks that hold GPU commands (reading all of a title's memory took ~40 minutes). |

@@ -279,12 +279,13 @@ inline constexpr uint32_t level_rgb(int v, int warn, int hot) {
   return v >= hot ? kHotRgb : v >= warn ? kWarnRgb : 0u;
 }
 
-/** Fields whose numbers come from the FG tool's status line. DRAWS left it
- * on 12-07: the daemon counts it from the title's command stream (owner:
- * "lấy drawcall đủ đúng như game chứ ko liên quan đến fsr4"). */
+/** Fields whose numbers come from the FG tool's status line. DRAWS too
+ * again since 12-07 evening: the daemon's own count (daemon_draw_scan.cpp)
+ * is off after two console reboots with it running (ONION_DRAW_SCAN in
+ * daemon_stats.cpp). */
 inline constexpr uint64_t kFgStatusFieldsMask =
     bit(kFg) | bit(kUps) | bit(kFgTotal) | bit(kFgReal) | bit(kFgGen) |
-    bit(kHdr) | bit(kGpuMs) | bit(kPrims);
+    bit(kHdr) | bit(kDraws) | bit(kGpuMs) | bit(kPrims);
 
 /**
  * Fields that exist only for GTA VI today: everything from the FG tool's

@@ -748,8 +748,8 @@ int test_rstat_fields(void) {
   TEST_ASSERT_TRUE(!of::has(of::kDefaultDetailMask, of::kGpuMs));
   TEST_ASSERT_TRUE(!of::has(of::kDefaultBarMask, of::kPrims));
   TEST_ASSERT_TRUE(!of::has(of::kDefaultDetailMask, of::kPrims));
-  /* DRAWS left the line on 12-07: the daemon counts it itself. */
-  TEST_ASSERT_TRUE(!of::has(of::kFgStatusFieldsMask, of::kDraws));
+  /* DRAWS is on the line again (own count off after the 12-07 reboots). */
+  TEST_ASSERT_TRUE(of::has(of::kFgStatusFieldsMask, of::kDraws));
   TEST_ASSERT_TRUE(of::has(of::kFgStatusFieldsMask, of::kGpuMs));
   TEST_ASSERT_TRUE(of::has(of::kFgStatusFieldsMask, of::kPrims));
   TEST_ASSERT_TRUE(of::has(of::kFgStatusFieldsMask, of::kHdr));

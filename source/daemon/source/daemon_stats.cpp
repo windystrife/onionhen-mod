@@ -34,6 +34,18 @@
  * title, is off: the console's module loader refuses the plugin (0x8002000d,
  * 12-04), every try is a ptrace into the game, and it hooks the same GOT slot
  * the FSR4 module holds. DRAWS now comes from the FG tool's status line. */
+/* OnionHEN Mod: DRAWS counted by the daemon itself from the title's command
+ * stream (daemon_draw_scan.cpp). OFF: the PS5 rebooted twice on 12-07 with it
+ * running (20261207e), once with no other tool doing anything. Its walks made
+ * ~10,000 kernel_copyout calls a second, and the SDK's kernel R/W primitive
+ * (one master/victim socket pair and pipe per process) takes no lock, so any
+ * other thread using it at the same moment can steer a kernel read or write
+ * to the wrong address. Until that is serialised and proven on long runs,
+ * DRAWS comes from the FG tool's draws= again (GTA VI only). */
+#ifndef ONION_DRAW_SCAN
+#define ONION_DRAW_SCAN 0
+#endif
+
 #ifndef ONION_DRAWSTAT_ROUTE
 #define ONION_DRAWSTAT_ROUTE 0
 #endif
@@ -864,12 +876,15 @@ void *sys_stats_thread(void *args) noexcept {
       fg_fresh = onion::daemon::fg_status::probe(
           title_running ? std::string_view(title.tid) : std::string_view(),
           &rec);
-      /* PRIMS / GPU TIME too, each only when the line carried it. DRAWS no
-       * longer comes from the line (owner 12-07: not tied to FSR4); the
-       * daemon counts it itself below. */
+      /* DRAWS / PRIMS / GPU TIME too, each only when the line carried it.
+       * With ONION_DRAW_SCAN the daemon counts DRAWS itself below. */
       if (fg_fresh)
         bits |= ONION_SYS_FG |
+#if ONION_DRAW_SCAN
                 (onion::fg_status::rstat_bits(rec) & ~ONION_SYS_DRAWS);
+#else
+                onion::fg_status::rstat_bits(rec);
+#endif
     } else {
       onion::daemon::fg_status::field_off();
     }
@@ -926,9 +941,10 @@ void *sys_stats_thread(void *args) noexcept {
         onion::daemon::thread_cpu::probe(title.pid, &rec))
       bits |= ONION_SYS_THREAD_CPU;
 
+#if ONION_DRAW_SCAN
     /* Draw calls per frame, counted by the daemon from the title's own
      * command stream (daemon_draw_scan.cpp): read-only, any title, no FG
-     * tool. */
+     * tool. Off by default (top of file). */
     if (of::has(mask, of::kDraws) && title_running && title.pid > 0) {
       /* The FG tool's own draws= of this tick, for the comparison in the
        * draw-scan minute log only. */
@@ -941,6 +957,7 @@ void *sys_stats_thread(void *args) noexcept {
     } else if (!of::has(mask, of::kDraws)) {
       onion::daemon::draw_scan::field_off();
     }
+#endif
 
 #if ONION_DRAWSTAT_ROUTE
     /* Draw calls per frame: counted inside the title by the

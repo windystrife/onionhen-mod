@@ -180,8 +180,8 @@ int test_gtavi_only_fields() {
   TEST_ASSERT_EQ_U64(of::kFgStatusFieldsMask,
                      of::kGtaViOnlyFieldsMask & of::kFgStatusFieldsMask);
   TEST_ASSERT_TRUE(of::gtavi_only(of::kUps));
-  /* DRAWS is counted by the daemon in every title since 12-07. */
-  TEST_ASSERT_TRUE(!of::gtavi_only(of::kDraws));
+  /* DRAWS comes from the FG tool again (own count off after 12-07). */
+  TEST_ASSERT_TRUE(of::gtavi_only(of::kDraws));
   TEST_ASSERT_TRUE(of::gtavi_only(of::kPrims));
   TEST_ASSERT_TRUE(of::gtavi_only(of::kGpuMhz));
   TEST_ASSERT_TRUE(!of::gtavi_only(of::kFps));
