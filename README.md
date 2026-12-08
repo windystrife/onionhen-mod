@@ -46,16 +46,24 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshot_01.png" alt="OnionHEN home-screen entry"/>
+  <img src="assets/gtavi_overlay_01.jpg" alt="GTA VI with the OnionHEN Mod stats bar (redrawn from the overlay's live values): FPS, frame generation, CPU, GPU, RAM, render resolution, draws, upscaler, APU power, HDR"/>
 </p>
 
 <p align="center">
-  <img src="assets/screenshot_02.png" alt="OnionHEN in-game monitor bar"/>
+  <img src="assets/gtavi_overlay_02.jpg" alt="GTA VI causeway with the OnionHEN Mod stats bar (redrawn from the overlay's live values)"/>
 </p>
 
 <p align="center">
-  <img src="assets/screenshot_03.png" alt="OnionHEN Toolbox"/>
+  <img src="assets/gtavi_overlay_03.jpg" alt="GTA VI frame made by frame generation, with the OnionHEN Mod stats bar (redrawn from the overlay's live values)"/>
 </p>
+
+<p align="center"><sub>
+  GTA VI on PS5 with the OnionHEN Mod overlay (Compact layout), FSR4 upscaling 1080p → 1440p and
+  frame generation on; the third picture is a generated frame. ShellUI draws the overlay above the
+  game, so console captures don't contain it: the stats bar here is redrawn on a PC from the
+  overlay's live values (<code>/data/onion-overlay-panel.json</code>). Shots from the 2026-12-07
+  test build, whose own DRAWS counter is now off (DRAWS comes from the frame-generation payload).
+</sub></p>
 
 <br>
 
