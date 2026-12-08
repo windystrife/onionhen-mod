@@ -1,16 +1,10 @@
 <p align="center">
-  <img src="assets/logo.png" alt="OnionHEN" height="128" width="128"/>
+  <img src="assets/logo_mod.png" alt="OnionHEN Mod" height="128" width="128"/>
 </p>
 
 <p align="center">
   <b>OnionHEN</b><br/>
   An all-in-one HEN and Toolbox for PlayStation 5
-</p>
-
-<p align="center">
-  <a href="README_ZH.md">简体中文</a>
-  ·
-  <b>English</b>
 </p>
 
 <p align="center">
@@ -23,8 +17,6 @@
   <b><a href="#build">Build</a></b>
   ·
   <b><a href="#configuration">Configuration</a></b>
-  ·
-  <b><a href="#support">Support</a></b>
   ·
   <b><a href="#credits">Credits</a></b>
 </p>
@@ -611,22 +603,6 @@ See [the architecture document](docs/arch.md) for the complete module and IPC ma
 # Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-<br>
-
-# Support
-
-<a href="https://ko-fi.com/0xp0co"><img src="https://img.shields.io/badge/Ko--fi-Support-FF6433?style=for-the-badge&logo=kofi&logoColor=white" alt="Support OnionHEN on Ko-fi"/></a>
-
-For Chinese users, you can also scan the QR codes below to donate:
-
-国内用户也可以扫描下方二维码进行捐赠：
-
-| Alipay (CN) | WeChat (CN) |
-| --- | --- |
-| <img src="assets/donation_alipay_cn.JPG" width="200" alt="Alipay"/> | <img src="assets/donation_wechat_cn.JPG" width="200" alt="WeChat"/> |
-
-If OnionHEN is useful to you, consider supporting further development. Thank you.
 
 <br>
 
