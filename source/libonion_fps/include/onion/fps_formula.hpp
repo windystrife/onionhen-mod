@@ -13,7 +13,11 @@ inline constexpr int kWindow = 5;
 inline constexpr int kDeadTicks = 99;
 /* PHU keeps uncapped render rates for calibration; display output is capped. */
 inline constexpr float kRawFpsMax = 10000.0f;
-inline constexpr float kMultiPassRatio = 2.5f;
+/* OnionHEN Mod: the ring counts command-buffer submits, not frames. PHU used
+ * 2.5, so a title that submits twice per frame (FF7 Rebirth: 2.04 at 30 fps)
+ * showed twice its frame rate. Enter multi-pass above 1.5, leave below 1.25. */
+inline constexpr float kMultiPassRatio = 1.5f;
+inline constexpr float kMultiPassLeaveRatio = 1.25f;
 inline constexpr float kFpsMin = 1.0f;
 inline constexpr float kFpsMax = 240.0f;
 
@@ -22,6 +26,13 @@ double hz_from_delta(uint64_t dcount, double dt_sec);
 
 /** Arithmetic mean of n samples. 0 if n<=0. */
 float rolling_mean(const float *samples, int n);
+
+/**
+ * Multi-pass decision for one render/scanout ratio (submits per flip over a
+ * window), with hysteresis: enter above kMultiPassRatio, leave below
+ * kMultiPassLeaveRatio.
+ */
+bool multipass_from_ratio(bool current, double ratio);
 
 struct HybridIn {
   bool scanout_ok = false;

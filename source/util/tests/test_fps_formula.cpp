@@ -48,6 +48,18 @@ static int test_compose_hybrid_and_multipass(void) {
   return 0;
 }
 
+static int test_multipass_from_ratio(void) {
+  /* FF7 Rebirth: two submits per frame at 30 fps read 2.04. */
+  TEST_ASSERT_TRUE(onion::fps::multipass_from_ratio(false, 2.04));
+  TEST_ASSERT_TRUE(!onion::fps::multipass_from_ratio(false, 1.07)); /* GTA VI */
+  TEST_ASSERT_TRUE(!onion::fps::multipass_from_ratio(false, 1.4));
+  TEST_ASSERT_TRUE(!onion::fps::multipass_from_ratio(false, 0.33)); /* frame gen */
+  /* Hysteresis: stay multi-pass down to 1.25. */
+  TEST_ASSERT_TRUE(onion::fps::multipass_from_ratio(true, 1.3));
+  TEST_ASSERT_TRUE(!onion::fps::multipass_from_ratio(true, 1.2));
+  return 0;
+}
+
 static int test_compose_dead_ticks(void) {
   onion::fps::HybridIn in;
   in.dead_ticks = onion::fps::kDeadTicks - 1;
@@ -83,6 +95,8 @@ extern "C" int test_fps_formula_suite(void) {
   failures += onion_test_run("fps_rolling_mean", test_rolling_mean);
   failures += onion_test_run("fps_compose_hybrid_multipass",
                              test_compose_hybrid_and_multipass);
+  failures += onion_test_run("fps_multipass_from_ratio",
+                             test_multipass_from_ratio);
   failures += onion_test_run("fps_compose_dead_ticks", test_compose_dead_ticks);
   failures += onion_test_run("fps_title_prefixes", test_title_prefixes);
   failures += onion_test_run("fps_sample_size", test_sample_size);

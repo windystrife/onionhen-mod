@@ -27,6 +27,12 @@ float rolling_mean(const float *samples, int n) {
   return static_cast<float>(sum / static_cast<double>(n));
 }
 
+bool multipass_from_ratio(bool current, double ratio) {
+  if (current)
+    return ratio >= static_cast<double>(kMultiPassLeaveRatio);
+  return ratio > static_cast<double>(kMultiPassRatio);
+}
+
 HybridOut compose(const HybridIn &in) {
   HybridOut out;
   out.dead_ticks = in.dead_ticks;

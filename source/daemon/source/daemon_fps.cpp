@@ -91,37 +91,6 @@ const char *rate_status_name(RateStatus status) {
   return "unknown";
 }
 
-struct CalibrationState {
-  double ratio_sum = 0.0;
-  unsigned samples = 0;
-  bool ready = false;
-  bool multipass = false;
-
-  void reset() { *this = {}; }
-
-  double average() const {
-    return samples == 0 ? 0.0 : ratio_sum / static_cast<double>(samples);
-  }
-
-  void update(float render, float scanout) {
-    if (ready || render < onion::fps::kFpsMin || scanout < 25.0f ||
-        scanout > onion::fps::kFpsMax)
-      return;
-    const double ratio = static_cast<double>(render) /
-                         static_cast<double>(scanout);
-    /* PHU ignores implausible pairs while accumulating its 100 samples. */
-    if (ratio < 0.5 || ratio > 200.0)
-      return;
-    ratio_sum += ratio;
-    if (++samples < 100)
-      return;
-    const double average = ratio_sum / static_cast<double>(samples);
-    multipass = average > onion::fps::kMultiPassRatio;
-    ready = true;
-    LOG_INFO("fps: calibration ready ratio=%.2f mode=%s", average,
-             multipass ? "multi-pass" : "single-pass");
-  }
-};
 
 /*
  * The V-sync sampler and the render sampler are independent. Keep their
@@ -195,6 +164,103 @@ uint64_t monotonic_ns() {
   return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
          static_cast<uint64_t>(ts.tv_nsec);
 }
+
+/*
+ * OnionHEN Mod: render submits per scanout flip, from the raw counter deltas
+ * over 1 s windows for the whole session. PHU averaged 100 per-tick rate
+ * pairs once at title start and switched to scanout above 2.5; FF7 Rebirth
+ * submits twice per frame (2.04 at 30 fps) and showed 60. The first window
+ * decides, later windows switch with hysteresis after two in a row agree.
+ */
+constexpr double kRatioWindowSec = 1.0;
+constexpr unsigned kModeAgreeWindows = 2;
+constexpr uint64_t kRatioLogNs = 60000000000ULL;
+
+struct CalibrationState {
+  bool ready = false;
+  bool multipass = false;
+  double last_ratio = 0.0;
+  double last_scan_hz = 0.0;
+  unsigned windows = 0;
+  unsigned disagree = 0;
+  uint64_t last_log_ns = 0;
+  /* Current window. */
+  bool open = false;
+  int counter = -1; /* 0 = ring, 1 = global: never mix their deltas */
+  uint64_t render0 = 0;
+  uint64_t scan0 = 0;
+  double t0 = 0.0;
+
+  void reset() { *this = {}; }
+
+  double average() const { return last_ratio; }
+
+  void start(int which, uint64_t render, uint64_t scan, double now) {
+    open = true;
+    counter = which;
+    render0 = render;
+    scan0 = scan;
+    t0 = now;
+  }
+
+  void update(int which, uint64_t render, uint64_t scan, double now,
+              const char *tid) {
+    if (now <= 0.0)
+      return;
+    if (!open || which != counter || render < render0 || scan < scan0 ||
+        now <= t0) {
+      start(which, render, scan, now);
+      return;
+    }
+    const double dt = now - t0;
+    if (dt < kRatioWindowSec)
+      return;
+    const uint64_t dr = render - render0;
+    const uint64_t ds = scan - scan0;
+    start(which, render, scan, now);
+    const double scan_hz = static_cast<double>(ds) / dt;
+    if (dr == 0 || ds == 0 || scan_hz < 10.0 ||
+        scan_hz > static_cast<double>(onion::fps::kFpsMax))
+      return;
+    const double ratio = static_cast<double>(dr) / static_cast<double>(ds);
+    if (ratio < 0.05 || ratio > 200.0)
+      return;
+    last_ratio = ratio;
+    last_scan_hz = scan_hz;
+    ++windows;
+    const bool want = onion::fps::multipass_from_ratio(multipass, ratio);
+    if (!ready) {
+      ready = true;
+      multipass = want;
+      disagree = 0;
+      last_log_ns = monotonic_ns();
+      LOG_INFO("fps: calibration ready tid=%s ratio=%.2f scanout=%.1f "
+               "counter=%s mode=%s",
+               tid ? tid : "?", ratio, scan_hz, which == 0 ? "ring" : "global",
+               multipass ? "multi-pass" : "single-pass");
+      return;
+    }
+    if (want != multipass && ++disagree >= kModeAgreeWindows) {
+      multipass = want;
+      disagree = 0;
+      last_log_ns = monotonic_ns();
+      LOG_INFO("fps: mode -> %s tid=%s ratio=%.2f scanout=%.1f counter=%s",
+               multipass ? "multi-pass" : "single-pass", tid ? tid : "?",
+               ratio, scan_hz, which == 0 ? "ring" : "global");
+      return;
+    }
+    if (want == multipass)
+      disagree = 0;
+    const uint64_t t = monotonic_ns();
+    if (t != 0 && (last_log_ns == 0 || t - last_log_ns >= kRatioLogNs)) {
+      last_log_ns = t;
+      LOG_INFO("fps: ratio tid=%s ratio=%.2f scanout=%.1f counter=%s mode=%s",
+               tid ? tid : "?", ratio, scan_hz,
+               which == 0 ? "ring" : "global",
+               multipass ? "multi-pass" : "single-pass");
+    }
+  }
+};
 
 bool diag_due(uint64_t &last_ns) {
   const uint64_t now = monotonic_ns();
@@ -375,6 +441,9 @@ struct FpsSamplerRuntime {
   bool vsync_logged_active = false;
   bool vsync_had_app = false;
   uint64_t vsync_last_diag_ns = 0;
+  /* OnionHEN Mod: this tick's raw scanout count, for the ratio windows. */
+  bool scan_raw_ok = false;
+  uint64_t scan_raw = 0;
 
   /* Render / BC sampler state */
   onion::fps::AgcSources agc;
@@ -423,6 +492,8 @@ struct FpsSamplerRuntime {
   void reset_vsync_target() {
     vsync_cached_tid.clear();
     scanout_st = {};
+    scan_raw_ok = false;
+    scan_raw = 0;
     vsync_logged_active = false;
     clear_vsync_state();
   }
@@ -470,6 +541,8 @@ void sample_vsync_step(FpsSamplerRuntime &rt, const std::string &tid,
   onion::fps::DceSampleStatus sample_status =
       onion::fps::DceSampleStatus::NotAttempted;
   const bool sample_ok = rt.dce.sample(&count, &sample_status);
+  rt.scan_raw_ok = sample_ok;
+  rt.scan_raw = sample_ok ? count : 0;
   RateDiag rate_diag;
   if (sample_ok)
     rate_diag = sample_hz(rt.scanout_st, count, &hz);
@@ -678,8 +751,11 @@ void run_fps_tick(FpsSamplerRuntime *rt) {
   uint32_t ring_size_diag = 0;
   uint32_t ring_idx_diag = 0;
   uint64_t global_va_diag = 0;
+  bool ring_sampled = false;
+  bool global_sampled = false;
   if (onion::fps::is_ps5_native_title(tid.c_str())) {
     if (rt->agc.sample_ring(rt->cached_pid, &ring_count, &ring_sample_status)) {
+      ring_sampled = true;
       ring_rate_diag = sample_hz(rt->ring_st, ring_count, &ring_hz);
     }
     ring_size_diag = rt->agc.ring_size();
@@ -690,6 +766,7 @@ void run_fps_tick(FpsSamplerRuntime *rt) {
     }
     if (rt->agc.sample_global(rt->cached_pid, &global_count,
                               &global_sample_status)) {
+      global_sampled = true;
       global_rate_diag = sample_hz(rt->global_st, global_count, &global_hz);
     }
     if (global_rate_diag.status == RateStatus::Ok) {
@@ -706,10 +783,11 @@ void run_fps_tick(FpsSamplerRuntime *rt) {
   if (have_vsync) {
     hin.scanout_ok = true;
     hin.scanout = vsync_fps;
-    const float render_fps = hin.ring_ok ? hin.ring : hin.global;
-    if (render_live)
-      rt->calibration.update(render_fps, vsync_fps);
   }
+  if (rt->scan_raw_ok && (ring_sampled || global_sampled))
+    rt->calibration.update(ring_sampled ? 0 : 1,
+                           ring_sampled ? ring_count : global_count,
+                           rt->scan_raw, monotonic_sec(), tid.c_str());
   hin.calibration_ready = rt->calibration.ready;
   hin.multipass = rt->calibration.multipass;
 
@@ -781,12 +859,12 @@ void run_fps_tick(FpsSamplerRuntime *rt) {
               static_cast<unsigned long long>(global_rate_diag.delta),
               global_rate_diag.dt, global_rate_diag.raw_hz);
     LOG_DEBUG("fps-diag: render-output tid=%s pid=%d vsync=%s age_ms=%.1f "
-              "vsync_fps=%.2f calibration=%u/100 avg=%.2f ready=%d "
+              "vsync_fps=%.2f calibration=%u windows ratio=%.2f ready=%d "
               "multipass=%d fallback=%d publish_valid=%d publish_fps=%.2f "
               "source=0x%02x dead=%d",
               tid.c_str(), static_cast<int>(rt->cached_pid),
               vsync_read_status_name(vsync_diag.status), vsync_diag.age_ms,
-              vsync_diag.fps, rt->calibration.samples,
+              vsync_diag.fps, rt->calibration.windows,
               rt->calibration.average(), rt->calibration.ready ? 1 : 0,
               rt->calibration.multipass ? 1 : 0, used_vsync_fallback ? 1 : 0,
               sample.valid ? 1 : 0, sample.fps,

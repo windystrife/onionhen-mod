@@ -108,6 +108,30 @@ bool read_page_table_stats(int vm, int type, PageTableMemory *out) {
   return true;
 }
 
+/* OnionHEN Mod: RAM shows used = total - free and VRAM used / total of the
+ * kernel's page-table stats (VM 1; type 1 = RAM, 2 = VRAM). Log the numbers
+ * when a pool size changes and every ~5 minutes, so a log tells what pool the
+ * fields measure. */
+constexpr int kMemLogEveryUpdates = 300;
+
+void log_memory_pool(const char *name, const PageTableMemory &p, int *last_total,
+                     int *updates) {
+  /* A pool that resizes by less than 256 MB is not news. */
+  const bool resized = *last_total < 0 || p.total > *last_total + 255 ||
+                       p.total < *last_total - 255;
+  if (resized || ++*updates >= kMemLogEveryUpdates) {
+    LOG_INFO("overlay-mod: %s pool used=%dMB free=%dMB total=%dMB", name,
+             p.used, p.free, p.total);
+    *last_total = p.total;
+    *updates = 0;
+  }
+}
+
+int g_ram_log_total = -1;
+int g_ram_log_updates = 0;
+int g_vram_log_total = -1;
+int g_vram_log_updates = 0;
+
 void discover_idle_thread_ids(CpuUsageSampler &sampler) {
   int32_t count = kMaxProcThreads;
   ProcStats *scratch = sampler.banks[0].threads;
@@ -239,6 +263,8 @@ void update_overlay_metrics(const onion::Settings &cfg) {
     m.ram_ok = read_page_table_stats(kVmSystem, kPageTableRam, &ram) &&
                ram.total > 0;
     m.ram_mb = ram.used;
+    if (m.ram_ok)
+      log_memory_pool("RAM", ram, &g_ram_log_total, &g_ram_log_updates);
   }
 
   if (of::has(mask, of::kGpuTemp)) {
@@ -255,6 +281,8 @@ void update_overlay_metrics(const onion::Settings &cfg) {
     m.vram_pct = vram.total > 0 ? static_cast<float>(vram.used) /
                                       static_cast<float>(vram.total) * 100.0f
                                 : 0.f;
+    if (m.vram_ok)
+      log_memory_pool("VRAM", vram, &g_vram_log_total, &g_vram_log_updates);
   }
 
   if (of::has(mask, of::kIp))
