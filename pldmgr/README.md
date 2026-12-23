@@ -38,6 +38,7 @@ repository ([`main`](https://github.com/windystrife/onionhen-mod/tree/main)): up
 
 | Build | Commit | SHA-256 |
 | :--- | :--- | :--- |
+| 2026.12.23 | `63d840b` | `242b77492d0fbf193cd005f68ae879974906ca46455508ecbacdc8a754f235fd` |
 | 2026.12.07g | `aee9428` | `91614f5317d8d9b5aabf59ce933a7c1ab1426f91b77b19b0839f3e9e9d4cdd62` |
 | 2026.12.02d | `921ffa9` | `b1066566eb7dd16a98a97a7b9556e8295cfbb20aabd47e2a728feda51df6b1f0` |
 
